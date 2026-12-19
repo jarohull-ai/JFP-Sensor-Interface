@@ -26,6 +26,25 @@ pub struct SpatialPayload {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SonicPayload {
+    pub sample_rate_hz: u32,
+    pub channels: u16,
+    pub window_size: u32,
+    pub hop_size: u32,
+    pub dominant_frequency_hz: f32,
+    pub rms: f32,
+    pub spectral_centroid_hz: f32,
+    pub event_label: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "data")]
+pub enum AtomPayload {
+    Spatial(SpatialPayload),
+    Sonic(SonicPayload),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AtomMetadata {
     pub confidence: f32,
     pub source_id: String,
@@ -41,7 +60,7 @@ pub struct AtomAuth {
 pub struct Atom {
     pub atom_id: String,
     pub timestamp: DateTime<Utc>,
-    pub payload: SpatialPayload,
+    pub payload: AtomPayload,
     pub metadata: AtomMetadata,
     pub auth: AtomAuth,
 }
@@ -76,6 +95,15 @@ impl Atom {
     pub fn new(
         timestamp: DateTime<Utc>,
         payload: SpatialPayload,
+        metadata: AtomMetadata,
+        auth: AtomAuth,
+    ) -> Result<Self, serde_json::Error> {
+        Self::from_payload(timestamp, AtomPayload::Spatial(payload), metadata, auth)
+    }
+
+    pub fn from_payload(
+        timestamp: DateTime<Utc>,
+        payload: AtomPayload,
         metadata: AtomMetadata,
         auth: AtomAuth,
     ) -> Result<Self, serde_json::Error> {
@@ -134,6 +162,86 @@ impl JfpBox {
     }
 }
 
+#[derive(Debug)]
+pub enum BridgeError {
+    Detector(String),
+    AtomSerialization(serde_json::Error),
+    Validation(ValidationError),
+    Proof(String),
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Detector(message) => write!(f, "detector error: {message}"),
+            Self::AtomSerialization(error) => write!(f, "atom serialization error: {error}"),
+            Self::Validation(error) => write!(f, "atom validation error: {error}"),
+            Self::Proof(error) => write!(f, "proof-chain error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+#[derive(Clone, Debug)]
+pub struct DetectorOutput {
+    pub timestamp: DateTime<Utc>,
+    pub payload: AtomPayload,
+    pub confidence: f32,
+    pub source_id: String,
+    pub noise: f32,
+    pub signature_hex: String,
+}
+
+pub trait Detector {
+    fn detector_id(&self) -> &str;
+    fn next_output(&mut self) -> Result<Option<DetectorOutput>, String>;
+}
+
+pub struct UniversalBridge<D> {
+    detector: D,
+    gate: JfpBox,
+    proof_chain: ProofChain,
+}
+
+impl<D: Detector> UniversalBridge<D> {
+    pub fn new(detector: D, gate: JfpBox, proof_chain: ProofChain) -> Self {
+        Self {
+            detector,
+            gate,
+            proof_chain,
+        }
+    }
+
+    pub fn detector_id(&self) -> &str {
+        self.detector.detector_id()
+    }
+
+    pub fn next_atom(&mut self) -> Result<Option<Atom>, BridgeError> {
+        let Some(output) = self.detector.next_output().map_err(BridgeError::Detector)? else {
+            return Ok(None);
+        };
+        let atom = Atom::from_payload(
+            output.timestamp,
+            output.payload,
+            AtomMetadata {
+                confidence: output.confidence,
+                source_id: output.source_id,
+                noise: output.noise,
+            },
+            AtomAuth {
+                signature: output.signature_hex,
+            },
+        )
+        .map_err(BridgeError::AtomSerialization)?;
+        let atom = self.gate.accept(atom).map_err(BridgeError::Validation)?;
+        self.proof_chain
+            .append_atom(&atom)
+            .map_err(BridgeError::Proof)?;
+        Ok(Some(atom))
+    }
+}
+
 pub struct ProofChain {
     logger: ProofLogger,
     pub source_counters: SourceCounters,
@@ -167,7 +275,22 @@ impl ProofChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::fs;
+
+    struct DummyDetector {
+        outputs: VecDeque<DetectorOutput>,
+    }
+
+    impl Detector for DummyDetector {
+        fn detector_id(&self) -> &str {
+            "dummy-camera"
+        }
+
+        fn next_output(&mut self) -> Result<Option<DetectorOutput>, String> {
+            Ok(self.outputs.pop_front())
+        }
+    }
 
     fn camera_atom(confidence: f32) -> Atom {
         Atom::new(
@@ -215,6 +338,38 @@ mod tests {
         let message = JfpMessage::parse(&frame).expect("JFP frame parses");
         assert_eq!(message.status, "ATOM");
         assert!(message.body.contains("camera:dummy"));
+    }
+
+    #[test]
+    fn universal_bridge_gates_and_proves_external_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let detector = DummyDetector {
+            outputs: VecDeque::from([DetectorOutput {
+                timestamp: Utc::now(),
+                payload: AtomPayload::Sonic(SonicPayload {
+                    sample_rate_hz: 16_000,
+                    channels: 1,
+                    window_size: 1024,
+                    hop_size: 256,
+                    dominant_frequency_hz: 440.0,
+                    rms: 0.4,
+                    spectral_centroid_hz: 520.0,
+                    event_label: "tone".into(),
+                }),
+                confidence: 0.91,
+                source_id: "sound:dummy".into(),
+                noise: 0.03,
+                signature_hex: "11".repeat(32),
+            }]),
+        };
+        let mut bridge = UniversalBridge::new(
+            detector,
+            JfpBox::default(),
+            ProofChain::new(dir.path().join("proof.jsonl"), "0".repeat(64)),
+        );
+        let atom = bridge.next_atom().unwrap().unwrap();
+        assert!(matches!(atom.payload, AtomPayload::Sonic(_)));
+        assert_eq!(bridge.next_atom().unwrap(), None);
     }
 
     #[test]

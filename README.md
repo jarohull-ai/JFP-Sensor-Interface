@@ -31,6 +31,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 The binary creates a dummy camera atom at confidence `0.92`, emits a JFP v5.4.0 frame, and appends one SHA-256 proof-chain entry under the system temporary directory.
 
+`UniversalBridge<D>` adapts any detector implementing the local `Detector` trait. A detector returns a `DetectorOutput`; the bridge creates an Atom, applies `JfpBox`, and appends accepted atoms to `ProofChain`. This keeps MediaPipe/SoundSDK adapters outside the core and avoids coupling the crate to a specific inference runtime.
+
+The current workspace uses local path dependencies for `jfp-contract` and `jfp-paradox-core`. `cargo package` verifies that `jfp-paradox-core` is not currently available in the crates.io index, so public publication requires publishing that dependency first or splitting the Paradox adapter into a separately published integration crate.
+
 ## Scope and next decision
 
 This is an initialization slice, not a production sensor adapter. Before adding real camera input or claiming certified signatures, JFP must specify:
