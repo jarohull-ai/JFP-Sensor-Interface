@@ -1,0 +1,20 @@
+[package]
+name = "jfp-sensor-interface"
+version = "0.1.0"
+edition = "2021"
+description = "JFP Sensor Interface: confidence-gated certified atoms and proof-chain logging"
+license = "MIT"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+hex = "0.4"
+hashbrown = "0.15"
+rustc-hash = "2.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+jfp-contract = { package = "jfp-contract", path = "../XcratesX/shared_contract" }
+jfp-paradox-core = { path = "../../src/jfp-paradox/rust-core" }
+
+[dev-dependencies]
+tempfile = "3.10"

@@ -1,0 +1,1 @@
+/home/jaro/Projects/JFP-Sensor-Interface/target/debug/libjfp_sensor_interface.rlib: /home/jaro/Projects/JFP-Sensor-Interface/src/lib.rs /home/jaro/Projects/XcratesX/shared_contract/src/lib.rs /home/jaro/src/jfp-paradox/rust-core/src/lib.rs
