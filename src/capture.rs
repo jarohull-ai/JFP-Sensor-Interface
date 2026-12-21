@@ -129,6 +129,22 @@ impl Drop for Capture {
     }
 }
 
+
+
+/// Best-effort auto-detection of a V4L2 camera device on Linux.
+/// Returns the first `/dev/videoN` that exists (sorted numerically).
+pub fn detect_camera() -> Option<String> {
+    let mut devices: Vec<String> = std::fs::read_dir("/dev")
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("video"))
+        .map(|name| format!("/dev/{name}"))
+        .collect();
+    devices.sort();
+    devices.into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,3 +174,5 @@ mod tests {
         assert!(frame.rgb.iter().any(|byte| *byte != 0), "frame is not blank");
     }
 }
+
+

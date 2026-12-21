@@ -1,6 +1,7 @@
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use jfp_sensor_interface::daemon::{query_latest, watch_atoms, Filter};
+use jfp_sensor_interface::daemon::{watch_atoms, Filter};
+use jfp_sensor_interface::capture::detect_camera;
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,
@@ -34,9 +35,10 @@ enum Command {
 
 #[derive(Args)]
 struct RunArgs {
-    /// Camera device (/dev/video0), RTSP URL, or video file.
+    /// Camera device (/dev/video0), RTSP URL, or video file. If omitted, the
+    /// first /dev/video* device is auto-detected.
     #[arg(long)]
-    source: String,
+    source: Option<String>,
     #[arg(long, default_value = "cam-01")]
     camera_id: String,
     /// Detector: yolo (ONNX model) or motion (no model needed).
@@ -133,8 +135,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command.unwrap_or(Command::Demo) {
         Command::Demo => run_demo(),
         Command::Run(args) => {
+            let source = args
+                .source
+                .or_else(detect_camera)
+                .ok_or_else(|| "no --source given and no /dev/video* device found".to_string())?;
             run(RunConfig {
-                source: args.source,
+                source,
                 camera_id: args.camera_id,
                 model: args.model,
                 detector: args.detector,
@@ -154,11 +160,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Latest(args) => {
-            let filter = Filter {
+            let query = jfp_sensor_interface::client::Query {
                 label: args.label,
-                camera: args.camera,                min_confidence: args.min_confidence,
+                camera: args.camera,
+                min_confidence: args.min_confidence,
             };
-            let atoms = query_latest(&args.socket, Some(args.seconds), &filter)?;
+            let atoms = jfp_sensor_interface::client::query(
+                &args.socket.display().to_string(),
+                args.seconds,
+                &query,
+            )?;
             print_atoms(&atoms, args.format)?;
             Ok(())
         }
