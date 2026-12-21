@@ -1,10 +1,17 @@
 //! JFP Sensor Interface primitives.
 //!
-//! This crate intentionally uses the existing JFP text-frame contract and the
-//! existing JFP-Paradox `ProofLogger`. It does not claim to verify a
-//! cryptographic signature: the signature format/key management is not defined
-//! by the discovered contracts, so `Auth` preserves the supplied value and the
-//! validator requires it to be non-empty.
+//! The crate uses the existing JFP text-frame contract and the existing
+//! JFP-Paradox `ProofLogger`. `atom_id` is the SHA-256 of the canonical
+//! unsigned atom fields (timestamp, payload, metadata); `auth.signature` is an
+//! Ed25519 signature over those same bytes, with the public key hex carried in
+//! `auth.key_id` (see [`signing`]).
+
+pub mod capture;
+pub mod daemon;
+pub mod detector;
+pub mod pipeline;
+pub mod signing;
+pub mod tracker;
 
 use chrono::{DateTime, Utc};
 use hashbrown::HashMap;
@@ -14,7 +21,7 @@ use rustc_hash::FxHasher;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::hash::BuildHasherDefault;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub type SourceCounters = HashMap<String, u64, BuildHasherDefault<FxHasher>>;
 
@@ -38,10 +45,34 @@ pub struct SonicPayload {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct VisionPayload {
+    pub camera_id: String,
+    pub frame_id: String,
+    pub frame_sha256: String,
+    pub track_id: u64,
+    pub event: String,
+    pub label: String,
+    pub bbox: [f32; 4],
+    pub raw_score: f32,
+    pub detector_model: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", content = "data")]
 pub enum AtomPayload {
     Spatial(SpatialPayload),
     Sonic(SonicPayload),
+    Vision(VisionPayload),
+}
+
+impl AtomPayload {
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Spatial(payload) => &payload.label,
+            Self::Sonic(payload) => &payload.event_label,
+            Self::Vision(payload) => &payload.label,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -54,6 +85,8 @@ pub struct AtomMetadata {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AtomAuth {
     pub signature: String,
+    #[serde(default)]
+    pub key_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -107,7 +140,7 @@ impl Atom {
         metadata: AtomMetadata,
         auth: AtomAuth,
     ) -> Result<Self, serde_json::Error> {
-        let unsigned = (&timestamp, &payload, &metadata, &auth);
+        let unsigned = (&timestamp, &payload, &metadata);
         let canonical = serde_json::to_vec(&unsigned)?;
         let atom_id = hex::encode(Sha256::digest(canonical));
         Ok(Self {
@@ -135,6 +168,10 @@ impl Atom {
             return Err(ValidationError::InvalidSignatureEncoding);
         }
         Ok(())
+    }
+
+    pub fn canonical_unsigned_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&(&self.timestamp, &self.payload, &self.metadata))
     }
 
     pub fn to_jfp_frame(&self) -> Result<String, serde_json::Error> {
@@ -231,6 +268,7 @@ impl<D: Detector> UniversalBridge<D> {
             },
             AtomAuth {
                 signature: output.signature_hex,
+                key_id: String::new(),
             },
         )
         .map_err(BridgeError::AtomSerialization)?;
@@ -244,13 +282,36 @@ impl<D: Detector> UniversalBridge<D> {
 
 pub struct ProofChain {
     logger: ProofLogger,
+    path: PathBuf,
     pub source_counters: SourceCounters,
 }
 
 impl ProofChain {
+    /// Opens (or creates) the proof log and resumes the hash chain from its last
+    /// entry, so restarting the process continues the chain instead of starting
+    /// a second one from the seed hash.
     pub fn new(path: impl AsRef<Path>, seed_hash: impl Into<String>) -> Self {
+        let path = path.as_ref().to_path_buf();
+        let mut prev_hash = seed_hash.into();
+        let mut counter = 0u64;
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if let Some(last) = content.lines().rev().find(|line| !line.trim().is_empty()) {
+                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(last) {
+                    if let Some(hash) = entry.get("entry_hash").and_then(|value| value.as_str()) {
+                        prev_hash = hash.to_owned();
+                        counter = entry
+                            .get("counter")
+                            .and_then(|value| value.as_u64())
+                            .map_or(0, |value| value + 1);
+                    }
+                }
+            }
+        }
+        let mut logger = ProofLogger::new(path.clone(), prev_hash);
+        logger.counter = counter;
         Self {
-            logger: ProofLogger::new(path.as_ref().to_path_buf(), seed_hash.into()),
+            logger,
+            path,
             source_counters: SourceCounters::default(),
         }
     }
@@ -261,14 +322,19 @@ impl ProofChain {
             .entry(atom.metadata.source_id.clone())
             .or_default();
         *count += 1;
-        self.logger.append(serde_json::json!({
+        let entry = self.logger.append(serde_json::json!({
             "event": "jfp_sensor_atom",
             "atom_id": atom.atom_id,
             "timestamp": atom.timestamp.to_rfc3339(),
             "source_id": atom.metadata.source_id,
             "confidence": atom.metadata.confidence,
             "source_count": *count,
-        }))
+            "atom": atom,
+        }))?;
+        std::fs::File::open(&self.path)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| format!("cannot sync proof log: {error}"))?;
+        Ok(entry)
     }
 }
 
@@ -307,6 +373,7 @@ mod tests {
             },
             AtomAuth {
                 signature: "00".repeat(32),
+                key_id: "test-key".into(),
             },
         )
         .expect("dummy atom serializes")
@@ -384,5 +451,66 @@ mod tests {
         let lines = fs::read_to_string(path).unwrap();
         assert_eq!(lines.lines().count(), 1);
         assert!(entry["entry_hash"].as_str().unwrap().len() == 64);
+    }
+
+    #[test]
+    fn atom_id_does_not_depend_on_signature() {
+        let atom = camera_atom(0.8);
+        let mut re_signed = atom.clone();
+        re_signed.auth.signature = "11".repeat(64);
+        assert_eq!(atom.atom_id, re_signed.atom_id);
+        assert_eq!(atom.canonical_unsigned_bytes().unwrap(), re_signed.canonical_unsigned_bytes().unwrap());
+    }
+
+    #[test]
+    fn chain_resumes_when_reopened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proof.jsonl");
+        let atom = JfpBox::default().accept(camera_atom(0.8)).unwrap();
+
+        let mut first = ProofChain::new(&path, "0".repeat(64));
+        let e1 = first.append_atom(&atom).unwrap();
+        drop(first);
+
+        let mut second = ProofChain::new(&path, "0".repeat(64));
+        let e2 = second.append_atom(&atom).unwrap();
+
+        assert_eq!(e1["counter"], 0);
+        assert_eq!(e2["counter"], 1);
+        assert_eq!(e2["prev_hash"], e1["entry_hash"]);
+        let lines = fs::read_to_string(&path).unwrap();
+        assert_eq!(lines.lines().count(), 2);
+    }
+
+    #[test]
+    fn proof_entry_keeps_full_atom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut chain = ProofChain::new(dir.path().join("proof.jsonl"), "0".repeat(64));
+        let atom = JfpBox::default().accept(camera_atom(0.8)).unwrap();
+        let entry = chain.append_atom(&atom).unwrap();
+        let logged: Atom = serde_json::from_value(entry["atom"].clone()).unwrap();
+        assert_eq!(logged, atom);
+    }
+
+    #[test]
+    fn ed25519_signature_roundtrip_and_tamper_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = signing::SensorKey::load_or_create(dir.path().join("sensor.key")).unwrap();
+        let mut atom = camera_atom(0.8);
+        key.sign_atom(&mut atom).unwrap();
+        assert!(signing::verify_atom_signature(&atom).is_ok());
+
+        let mut tampered = atom.clone();
+        tampered.metadata.confidence = 0.99;
+        assert!(signing::verify_atom_signature(&tampered).is_err());
+    }
+
+    #[test]
+    fn reopened_key_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sensor.key");
+        let first = signing::SensorKey::load_or_create(&path).unwrap();
+        let second = signing::SensorKey::load_or_create(&path).unwrap();
+        assert_eq!(first.public_key_hex(), second.public_key_hex());
     }
 }

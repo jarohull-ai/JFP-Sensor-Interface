@@ -1,3 +1,6 @@
 /target/
 Cargo.lock
 *.jsonl
+/models/
+/testdata/
+*.key

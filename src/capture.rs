@@ -1,0 +1,160 @@
+//! Frame capture through an `ffmpeg` child process.
+//!
+//! Works with a V4L2 camera (`/dev/video0`), an RTSP stream, or a local video
+//! file. Frames are delivered as raw RGB24 at a fixed size and rate.
+
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Stderr};
+use std::process::{Child, ChildStdout, Command, Stdio};
+
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub seq: u64,
+    pub capture_ts: DateTime<Utc>,
+}
+
+impl Frame {
+    pub fn sha256_hex(&self) -> String {
+        hex::encode(Sha256::digest(&self.rgb))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureConfig {
+    pub source: String,
+    pub fps: f32,
+    pub width: u32,
+    pub height: u32,
+    pub realtime: bool,
+    pub loop_file: bool,
+}
+
+pub struct Capture {
+    child: Child,
+    stdout: ChildStdout,
+    _stderr: Option<Stderr>,
+    width: u32,
+    height: u32,
+    frame_bytes: usize,
+    seq: u64,
+}
+
+impl Capture {
+    pub fn open(config: &CaptureConfig) -> Result<Self, String> {
+        let fps = format!("{:.3}", config.fps);
+        let mut command = Command::new("ffmpeg");
+        command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+
+        let source = config.source.as_str();
+        if source.starts_with("rtsp://") || source.starts_with("rtsps://") {
+            command.args(["-rtsp_transport", "tcp"]);
+        }
+        if source.starts_with("/dev/video") {
+            command.args(["-f", "v4l2", "-framerate", &fps, "-i", source]);
+        } else {
+            if config.loop_file {
+                command.args(["-stream_loop", "-1"]);
+            }
+            if config.realtime {
+                command.arg("-re");
+            }
+            command.args(["-i", source]);
+        }
+
+        let video_filter = format!(
+            "fps={fps},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2",
+            w = config.width,
+            h = config.height
+        );
+        command.args([
+            "-vf",
+            &video_filter,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ]);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("cannot start ffmpeg: {error}"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "ffmpeg has no stdout pipe".to_string())?;
+        let frame_bytes = (config.width as usize) * (config.height as usize) * 3;
+
+        Ok(Self {
+            child,
+            stdout,
+            _stderr: None,
+            width: config.width,
+            height: config.height,
+            frame_bytes,
+            seq: 0,
+        })
+    }
+
+    pub fn next_frame(&mut self) -> Result<Option<Frame>, String> {
+        let mut buffer = vec![0u8; self.frame_bytes];
+        match self.stdout.read_exact(&mut buffer) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(error) => return Err(format!("cannot read frame from ffmpeg: {error}")),
+        }
+        self.seq += 1;
+        Ok(Some(Frame {
+            width: self.width,
+            height: self.height,
+            rgb: buffer,
+            seq: self.seq,
+            capture_ts: Utc::now(),
+        }))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn capture_reads_frames_from_sample_video() {
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/bus.mp4");
+        if !video.exists() || Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skip: brak testdata/bus.mp4 lub ffmpeg");
+            return;
+        }
+        let mut capture = Capture::open(&CaptureConfig {
+            source: video.to_string_lossy().into_owned(),
+            fps: 2.0,
+            width: 640,
+            height: 360,
+            realtime: false,
+            loop_file: false,
+        })
+        .expect("capture opens");
+        let frame = capture.next_frame().expect("read frame").expect("frame present");
+        assert_eq!(frame.width, 640);
+        assert_eq!(frame.height, 360);
+        assert_eq!(frame.rgb.len(), 640 * 360 * 3);
+        assert_eq!(frame.seq, 1);
+        assert!(frame.rgb.iter().any(|byte| *byte != 0), "frame is not blank");
+    }
+}

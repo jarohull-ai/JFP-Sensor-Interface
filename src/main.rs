@@ -1,7 +1,217 @@
 use chrono::Utc;
-use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, JfpBox, ProofChain, SpatialPayload};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use jfp_sensor_interface::daemon::{query_latest, watch_atoms, Filter};
+use jfp_sensor_interface::pipeline::{run, RunConfig};
+use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "jfp-sensor",
+    version,
+    about = "JFP Sensor Interface: camera frames -> signed typed atoms -> agent"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Capture frames, detect objects, emit signed atoms, serve the agent socket.
+    Run(RunArgs),
+    /// Ask the running sensor for recent atoms.
+    Latest(LatestArgs),
+    /// Stream new atoms from the running sensor.
+    Watch(WatchArgs),
+    /// Original dummy atom demo (no camera).
+    Demo,
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Camera device (/dev/video0), RTSP URL, or video file.
+    #[arg(long)]
+    source: String,
+    #[arg(long, default_value = "cam-01")]
+    camera_id: String,
+    /// Detector: yolo (ONNX model) or motion (no model needed).
+    #[arg(long, default_value = "yolo")]
+    detector: String,
+    /// Path to yolov8n.onnx (default: models/yolov8n.onnx).
+    #[arg(long)]
+    model: Option<PathBuf>,
+    #[arg(long, default_value_t = 2.0)]
+    fps: f32,
+    #[arg(long, default_value_t = 640)]
+    width: u32,
+    #[arg(long, default_value_t = 360)]
+    height: u32,
+    #[arg(long = "min-confidence", default_value_t = 0.7)]
+    min_confidence: f32,
+    #[arg(long, default_value = "jfp-sensor-proof.jsonl")]
+    proof_log: PathBuf,
+    #[arg(long, default_value = "sensor.key")]
+    key_file: PathBuf,
+    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
+    socket: PathBuf,
+    /// Play a video file at real-time speed.
+    #[arg(long)]
+    realtime: bool,
+    /// Loop a video file forever (useful for demos).
+    #[arg(long = "loop")]
+    loop_file: bool,
+    /// Stop after N frames (0 = endless).
+    #[arg(long, default_value_t = 0)]
+    max_frames: u64,
+    /// Do not print JFP frames to stdout or progress to stderr.
+    #[arg(long)]
+    quiet: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Json,
+    Jfp,
+    Text,
+}
+
+#[derive(Args)]
+struct LatestArgs {
+    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
+    socket: PathBuf,
+    #[arg(long, default_value_t = 10.0)]
+    seconds: f64,
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long)]
+    camera: Option<String>,
+    #[arg(long = "min-confidence")]
+    min_confidence: Option<f32>,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
+    format: OutputFormat,
+}
+
+#[derive(Args)]
+struct WatchArgs {
+    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
+    socket: PathBuf,
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long)]
+    camera: Option<String>,
+    #[arg(long = "min-confidence")]
+    min_confidence: Option<f32>,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Command::Demo) {
+        Command::Demo => run_demo(),
+        Command::Run(args) => {
+            run(RunConfig {
+                source: args.source,
+                camera_id: args.camera_id,
+                model: args.model,
+                detector: args.detector,
+                fps: args.fps,
+                width: args.width,
+                height: args.height,
+                min_confidence: args.min_confidence,
+                proof_log: args.proof_log,
+                key_file: args.key_file,
+                socket: Some(args.socket),
+                realtime: args.realtime,
+                loop_file: args.loop_file,
+                max_frames: args.max_frames,
+                quiet: args.quiet,
+                emit_stdout: !args.quiet,
+            })?;
+            Ok(())
+        }
+        Command::Latest(args) => {
+            let filter = Filter {
+                label: args.label,
+                camera: args.camera,
+                min_confidence: args.min_confidence,
+            };
+            let atoms = query_latest(&args.socket, Some(args.seconds), &filter)?;
+            print_atoms(&atoms, args.format);
+            Ok(())
+        }
+        Command::Watch(args) => {
+            let filter = Filter {
+                label: args.label,
+                camera: args.camera,
+                min_confidence: args.min_confidence,
+            };
+            watch_atoms(&args.socket, &filter, |atom| {
+                print_atoms(std::slice::from_ref(atom), args.format);
+            })?;
+            Ok(())
+        }
+    }
+}
+
+fn emit_line(line: &str) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = writeln!(stdout, "{line}") {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("cannot write to stdout: {error}");
+        }
+    }
+}
+
+fn print_atoms(atoms: &[Atom], format: OutputFormat) {
+    match format {
+        OutputFormat::Json => match serde_json::to_string_pretty(atoms) {
+            Ok(text) => emit_line(&text),
+            Err(error) => eprintln!("cannot serialize atoms: {error}"),
+        },
+        OutputFormat::Jfp => {
+            for atom in atoms {
+                match atom.to_jfp_frame() {
+                    Ok(frame) => emit_line(&frame),
+                    Err(error) => eprintln!("cannot format JFP frame: {error}"),
+                }
+            }
+        }
+        OutputFormat::Text => {
+            for atom in atoms {
+                match &atom.payload {
+                    AtomPayload::Vision(vision) => emit_line(&format!(
+                        "{} {} {} {} track={} conf={:.2} bbox=[{:.3},{:.3},{:.3},{:.3}] frame={} atom={}",
+                        atom.timestamp.to_rfc3339(),
+                        vision.camera_id,
+                        vision.label,
+                        vision.event,
+                        vision.track_id,
+                        atom.metadata.confidence,
+                        vision.bbox[0],
+                        vision.bbox[1],
+                        vision.bbox[2],
+                        vision.bbox[3],
+                        vision.frame_id,
+                        atom.atom_id
+                    )),
+                    other => emit_line(&format!(
+                        "{} {} {} conf={:.2} atom={}",
+                        atom.timestamp.to_rfc3339(),
+                        atom.metadata.source_id,
+                        other.label(),
+                        atom.metadata.confidence,
+                        atom.atom_id
+                    )),
+                }
+            }
+        }
+    }
+}
+
+fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
     let atom = Atom::new(
         Utc::now(),
         SpatialPayload {
@@ -16,6 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         AtomAuth {
             signature: "00".repeat(32),
+            key_id: String::new(),
         },
     )?;
 

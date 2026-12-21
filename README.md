@@ -1,45 +1,147 @@
 # JFP-Sensor-Interface
 
-Initial Rust crate for a confidence-gated JFP Sensor Interface.
+Camera → signed typed atoms → agent. A simple vertical slice for a laptop or desktop PC: `ffmpeg` reads frames from a camera, RTSP stream, or video file; a detector (YOLOv8n ONNX or a model-free motion fallback) finds objects; a tracker keeps track IDs stable; every detection becomes a JFP atom signed with Ed25519, gated by confidence, logged to a SHA-256 proof chain, and served to a local agent over a Unix socket.
 
-## Verified integrations
+The agent never receives pixels. It receives atoms: what, where, when, from which camera, with what confidence, and a pointer to the frame hash.
 
-- `jfp-contract` from `/home/jaro/Projects/XcratesX/shared_contract` (`JFP v5.4.0`): atoms are serialized as JSON in a `JfpMessage::reply("ATOM", ...)` frame.
-- `jfp-paradox-core` from `/home/jaro/src/jfp-paradox/rust-core`: proof entries are appended with the existing `ProofLogger` SHA-256 chain.
+## What is in the box
 
-## Current contract
+| Module | What it does |
+|---|---|
+| `src/lib.rs` | `Atom`, `VisionPayload`, `JfpBox` confidence gate, `UniversalBridge`, `ProofChain` (resumes from the existing log, `fsync`s, stores the full atom) |
+| `src/signing.rs` | Ed25519 sensor key (`sensor.key`, 32-byte seed hex, mode 0600) and `verify_atom_signature` |
+| `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2), `rtsp://`, or a local video file → raw RGB24 frames at a fixed size and FPS |
+| `src/detector.rs` | `YoloDetector` (YOLOv8n ONNX, 80 COCO classes, NMS) and `MotionDetector` (frame difference, no model) |
+| `src/tracker.rs` | Greedy IoU tracker with stable `track_id` and `appear` / `track_update` events |
+| `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub |
+| `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
+| `src/main.rs` | CLI: `run`, `latest`, `watch`, `demo` |
 
-`Atom` contains:
-
-- `atom_id`: SHA-256 of the serialized unsigned atom fields;
-- `timestamp`: UTC `DateTime<Utc>`;
-- `payload`: `{ pos: [f32; 3], vector: [f32; 3], label: String }`;
-- `metadata`: `confidence`, `source_id`, and `noise`;
-- `auth.signature`: a hex string.
-
-`JfpBox` rejects confidence below `0.7`, missing source IDs, and empty signatures. The crate does **not** verify a cryptographic signature yet: the discovered JFP Header and JFP-Paradox contracts do not define a key, algorithm, or verification API. `auth.signature` is therefore preserved and required, not cryptographically validated.
-
-`ProofChain` logs accepted atoms to the existing Paradox `ProofLogger`, including `atom_id`, source, confidence, counter, previous hash, and entry hash.
-
-## Dummy camera run
+## Quick start
 
 ```bash
+cd ~/Projects/JFP-Sensor-Interface
+
+# 1. Build and run tests (OFFLINE for model tests if models/ and testdata/ are missing)
 cargo test --all-targets
-cargo run
-cargo clippy --all-targets --all-features -- -D warnings
+
+# 2. Get the detector model (12.8 MB, YOLOv8n static 1x3x480x640, 80 COCO classes)
+mkdir -p models testdata
+curl -L -o models/yolov8n.onnx \
+  https://huggingface.co/unileon-robotics/YOLO8-ONNX/resolve/main/yolov8n.onnx
+# sha256: fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e6d5e5960e869ccc5a
+
+# 3. Optional demo footage (a still image turned into a 4 s, 2 fps clip)
+curl -L -o testdata/bus.jpg \
+  https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg
+ffmpeg -y -loop 1 -i testdata/bus.jpg -t 4 -r 2 \
+  -vf "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2" \
+  -pix_fmt yuv420p testdata/bus.mp4
 ```
 
-The binary creates a dummy camera atom at confidence `0.92`, emits a JFP v5.4.0 frame, and appends one SHA-256 proof-chain entry under the system temporary directory.
+### Run on a real camera
 
-`UniversalBridge<D>` adapts any detector implementing the local `Detector` trait. A detector returns a `DetectorOutput`; the bridge creates an Atom, applies `JfpBox`, and appends accepted atoms to `ProofChain`. This keeps MediaPipe/SoundSDK adapters outside the core and avoids coupling the crate to a specific inference runtime.
+```bash
+# USB webcam (/dev/video0), 2 frames per second analysed
+cargo run --release -- run --source /dev/video0 --camera-id cam-01 \
+  --fps 2 --min-confidence 0.5
 
-The current workspace uses local path dependencies for `jfp-contract` and `jfp-paradox-core`. `cargo package` verifies that `jfp-paradox-core` is not currently available in the crates.io index, so public publication requires publishing that dependency first or splitting the Paradox adapter into a separately published integration crate.
+# IP camera / CCTV over RTSP
+cargo run --release -- run --source rtsp://user:pass@192.168.1.50/stream1 \
+  --camera-id cam-02 --fps 2 --min-confidence 0.5
+```
 
-## Scope and next decision
+`run` keeps working in the foreground: it prints JFP frames to stdout, appends to `jfp-sensor-proof.jsonl`, and serves `/tmp/jfp-sensor.sock`. Put it in the background (systemd unit, `&`, or tmux) when an agent is supposed to query it.
 
-This is an initialization slice, not a production sensor adapter. Before adding real camera input or claiming certified signatures, JFP must specify:
+### Run on a video file (no camera attached)
 
-1. the exact spatial payload schema and coordinate frame;
-2. the signature algorithm, key identifier, canonical signing bytes, and verification API;
-3. whether JFP Header needs Atom-specific fields beyond `STATUS: ATOM`;
-4. the Paradox log location/rotation and recovery semantics.
+```bash
+# --loop repeats the file; --realtime plays at 2 fps wall-clock speed
+cargo run --release -- run --source testdata/bus.mp4 --camera-id cam-test \
+  --loop --realtime --fps 2 --min-confidence 0.5
+```
+
+### Run without a model (motion detector)
+
+```bash
+cargo run --release -- run --source /dev/video0 --detector motion --min-confidence 0.3
+```
+
+### Query from an agent
+
+Any agent that can run a shell command can use the CLI. It reads atoms from the Unix socket and verifies each Ed25519 signature before printing.
+
+```bash
+# "What did the camera see in the last 5 seconds?"
+cargo run --release -- latest --seconds 5 --format text
+
+# Only people, only this camera
+cargo run --release -- latest --seconds 10 --label person --camera cam-01 --format text
+
+# Stream new atoms as they appear (Ctrl-C to stop)
+cargo run --release -- watch --label person --format text
+
+# Machine-readable JSON (default for latest) or raw JFP v5.4.0 frames
+cargo run --release -- latest --seconds 5 --format json
+cargo run --release -- latest --seconds 5 --format jfp
+```
+
+Example `--format text` line:
+
+```
+2026-12-21T14:52:03.123+00:00 cam-01 person appear track=7 conf=0.91 bbox=[0.128,0.302,0.221,0.804] frame=cam-01:f-000042 atom=4b1c...
+```
+
+An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
+
+```json
+{
+  "atom_id": "4b1c…",
+  "timestamp": "2026-12-21T14:52:03.123Z",
+  "payload": {
+    "kind": "Vision",
+    "data": {
+      "camera_id": "cam-01",
+      "frame_id": "cam-01:f-000042",
+      "frame_sha256": "…",
+      "track_id": 7,
+      "event": "appear",
+      "label": "person",
+      "bbox": [0.128, 0.302, 0.221, 0.804],
+      "raw_score": 0.91,
+      "detector_model": "yolov8n@sha256:…"
+    }
+  },
+  "metadata": { "confidence": 0.91, "source_id": "camera:cam-01", "noise": 0.0 },
+  "auth": { "signature": "…", "key_id": "…" }
+}
+```
+
+`bbox` is normalized `[x1, y1, x2, y2]` in `[0, 1]` relative to the frame. `frame_sha256` is the SHA-256 of the raw RGB24 frame that produced the atom; the frame itself is **not** stored yet.
+
+## What changed in the core
+
+- `atom_id` is computed over `(timestamp, payload, metadata)` only — the signature does not feed the ID.
+- `AtomAuth` now carries `key_id`; `auth.signature` is a real Ed25519 signature over the same canonical bytes that `atom_id` hashes. `verify_atom_signature` verifies it and rejects tampered atoms.
+- `ProofChain::new` resumes `prev_hash` and `counter` from the last line of an existing log instead of restarting from the zero seed; `append_atom` includes the full atom and `fsync`s the log.
+- `VisionPayload` was added to `AtomPayload`; existing `Spatial`/`Sonic` variants and the `UniversalBridge` are unchanged.
+- 16 tests total (15 unit + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear.
+
+## Known limits (honest list)
+
+- **Confidence is the detector score, not calibrated probability.** The 0.7 default gate is a policy threshold; it is not a calibrated decision. A detector can output a high score for a hallucinated object.
+- **No evidence frames are stored.** The atom carries `frame_sha256` and `frame_id`, but the raw frame is discarded after processing. Storing a snapshot/TTL vault is the next step for real audit.
+- **Single camera per process**; the socket hub is in-memory (last 500 atoms) and the proof log has no rotation or external anchor. Anyone with write access to the log can recompute the whole chain; `key_id` is self-declared in the atom, so the agent trusts the local socket owner rather than a pinned key.
+- **No key pinning or revocation** yet; `auth.key_id` is the public key itself.
+- **Linux only** (Unix socket, `/dev/video*`, `ffmpeg` in `PATH`).
+- **Motion detector** only reports the label `motion` and its score is a crude frame-difference heuristic.
+- **ONNX Runtime is downloaded at build time** by the `ort` crate (`download-binaries`); there is no offline build path without a system ONNX Runtime yet.
+- **YOLOv8n** is a small general-purpose COCO model; it has no CCTV-specific classes (weapons, loitering, zones) and runs on CPU at a few FPS.
+
+## Next steps
+
+1. Store evidence (frame JPEG + hash, short TTL) and let the agent request a snapshot for a given `atom_id` through a separate, logged tool.
+2. Calibrate detector scores on a small labeled set and report per-class thresholds; add abstain/`uncertain` atoms.
+3. Pin the sensor public key in the agent config and sign periodic checkpoints of the proof chain.
+4. Multi-camera: ONVIF metadata ingest, camera health atoms, and shared site coordinates.
+5. Robot expansion later: add depth/3D payload and joint frame transforms on top of the same atom contract.
