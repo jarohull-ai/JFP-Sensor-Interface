@@ -6,6 +6,7 @@
 //! Ed25519 signature over those same bytes, with the public key hex carried in
 //! `auth.key_id` (see [`signing`]).
 
+pub mod client;
 pub mod capture;
 pub mod daemon;
 pub mod detector;

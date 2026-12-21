@@ -2,7 +2,9 @@ use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jfp_sensor_interface::daemon::{query_latest, watch_atoms, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
-use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload};
+use jfp_sensor_interface::{
+    Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,
+};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -24,6 +26,8 @@ enum Command {
     Latest(LatestArgs),
     /// Stream new atoms from the running sensor.
     Watch(WatchArgs),
+    /// Query the sensor, verify every signature, then print recent atoms.
+    Sense(SenseArgs),
     /// Original dummy atom demo (no camera).
     Demo,
 }
@@ -106,6 +110,24 @@ struct WatchArgs {
     format: OutputFormat,
 }
 
+#[derive(Args)]
+struct SenseArgs {
+    /// Socket to query.
+    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
+    socket: PathBuf,
+    /// How far back to look, in seconds.
+    #[arg(long, default_value_t = 10.0)]
+    seconds: f64,
+    #[arg(long)]
+    label: Option<String>,
+    #[arg(long)]
+    camera: Option<String>,
+    #[arg(long = "min-confidence")]
+    min_confidence: Option<f32>,
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    format: OutputFormat,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Demo) {
@@ -134,11 +156,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Latest(args) => {
             let filter = Filter {
                 label: args.label,
-                camera: args.camera,
-                min_confidence: args.min_confidence,
+                camera: args.camera,                min_confidence: args.min_confidence,
             };
             let atoms = query_latest(&args.socket, Some(args.seconds), &filter)?;
-            print_atoms(&atoms, args.format);
+            print_atoms(&atoms, args.format)?;
             Ok(())
         }
         Command::Watch(args) => {
@@ -148,8 +169,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 min_confidence: args.min_confidence,
             };
             watch_atoms(&args.socket, &filter, |atom| {
-                print_atoms(std::slice::from_ref(atom), args.format);
+                let _ = print_atoms(std::slice::from_ref(atom), args.format);
             })?;
+            Ok(())
+        }
+        Command::Sense(args) => {
+            let query = jfp_sensor_interface::client::Query {
+                label: args.label,
+                camera: args.camera,
+                min_confidence: args.min_confidence,
+            };
+            let atoms = jfp_sensor_interface::client::query(
+                &args.socket.display().to_string(),
+                args.seconds,
+                &query,
+            )?;
+            print_atoms(&atoms, args.format)?;
             Ok(())
         }
     }
@@ -165,24 +200,28 @@ fn emit_line(line: &str) {
     }
 }
 
-fn print_atoms(atoms: &[Atom], format: OutputFormat) {
+fn print_atoms(atoms: &[Atom], format: OutputFormat) -> Result<(), String> {
     match format {
         OutputFormat::Json => match serde_json::to_string_pretty(atoms) {
-            Ok(text) => emit_line(&text),
-            Err(error) => eprintln!("cannot serialize atoms: {error}"),
+            Ok(text) => {
+                emit_line(&text);
+                Ok(())
+            }
+            Err(error) => Err(format!("cannot serialize atoms: {error}")),
         },
         OutputFormat::Jfp => {
             for atom in atoms {
-                match atom.to_jfp_frame() {
-                    Ok(frame) => emit_line(&frame),
-                    Err(error) => eprintln!("cannot format JFP frame: {error}"),
-                }
+                let frame = atom
+                    .to_jfp_frame()
+                    .map_err(|error| format!("cannot format JFP frame: {error}"))?;
+                emit_line(&frame);
             }
+            Ok(())
         }
         OutputFormat::Text => {
             for atom in atoms {
-                match &atom.payload {
-                    AtomPayload::Vision(vision) => emit_line(&format!(
+                let line = match &atom.payload {
+                    AtomPayload::Vision(vision) => format!(
                         "{} {} {} {} track={} conf={:.2} bbox=[{:.3},{:.3},{:.3},{:.3}] frame={} atom={}",
                         atom.timestamp.to_rfc3339(),
                         vision.camera_id,
@@ -196,17 +235,19 @@ fn print_atoms(atoms: &[Atom], format: OutputFormat) {
                         vision.bbox[3],
                         vision.frame_id,
                         atom.atom_id
-                    )),
-                    other => emit_line(&format!(
+                    ),
+                    other => format!(
                         "{} {} {} conf={:.2} atom={}",
                         atom.timestamp.to_rfc3339(),
                         atom.metadata.source_id,
                         other.label(),
                         atom.metadata.confidence,
                         atom.atom_id
-                    )),
-                }
+                    ),
+                };
+                emit_line(&line);
             }
+            Ok(())
         }
     }
 }
