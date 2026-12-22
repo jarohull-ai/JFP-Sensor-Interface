@@ -9,7 +9,7 @@ JFP-Sensor-Interface turns camera/RTSP/video frames into signed, typed events ("
 ## Current state
 
 - Version `0.2.0`, branch `main`, reviewed at commit `1120b0c` (2026-12-22; v0.1.0 code, identical code to v0.2.0; license transitioned at `c68ffb3`).
-- Tests: `cargo test --all-targets` → 18 passed (15 unit + 2 client_verify + 1 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` is clean (DOC-06 / T0.10).
+- Tests: `cargo test --all-targets` → 23 passed (20 unit + 2 client_verify + 1 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` is clean (DOC-06 / T0.10).
 - This is a working vertical slice, **not production-ready**: open P0 findings (key pinning, chain verifier/anchoring, corrupt-tail reset, gate doesn't verify crypto) are listed in `docs/TECHNICAL-ASSESSMENT.md`.
 - **Near-term product focus:** laptop/PC webcam as a simple agent tool (attention/gesture interaction) + **ElderCare** monitoring as flagship (heartbeat "all ok", fall/breathing/immobility alarms with escalation). Default experience must stay simple while the engine is professional; advanced domains are documented profiles (`docs/VISION.md`, `docs/PROFILES.md`).
 - License: dual model — free for non-commercial use under PolyForm Noncommercial 1.0.0 (`LICENSE`), commercial license on request (`COMMERCIAL.md`). Version boundary: `v0.1.0` (≤ `1120b0c`) was MIT for copies obtained before 2026-12-22; `v0.2.0`+ (`c68ffb3` onward) is PolyForm NC — see `LICENSE-HISTORY.md`.
@@ -37,7 +37,7 @@ cargo build --release
 
 **Gotcha:** `tests/e2e.rs` and the capture/yolo unit tests **skip silently** (print `skip: ...` and pass) when `models/yolov8n.onnx`, `testdata/bus.mp4`, or `ffmpeg` is missing. A green run does not prove the pipeline ran. To run e2e for real, fetch the model and demo clip per README "Quick start". `REQUIRE_E2E=1` hard-fail is task T0.6 (not implemented yet).
 
-Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e6d5e5960e869ccc5a`) and demo clip generation instructions are in `README.md`.
+Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e6d5e5960e869ccc5a`) is automatic on first `jfp-sensor`/`jfp-sensor setup` (with motion fallback), and demo clip generation instructions are in `README.md`.
 
 ## Repository map
 
@@ -49,9 +49,10 @@ Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e
 | `src/detector.rs` | `YoloDetector` (ONNX, letterbox, NMS), `MotionDetector` |
 | `src/tracker.rs` | Greedy IoU tracker, `appear`/`track_update` |
 | `src/pipeline.rs` | Wires capture → detect → track → sign → gate → chain → hub |
+| `src/setup.rs` | First-run bootstrap: data dir, model lookup/download (SHA-256), ffmpeg check, agent skill install |
 | `src/daemon.rs` | Unix socket hub (`latest`/`watch`), filters, server helpers |
 | `src/client.rs` | Verified client query (`query`, `verify`) |
-| `src/main.rs` | CLI (`run`, `latest`, `watch`, `sense`, `demo`) |
+| `src/main.rs` | CLI (`setup`, `run`, `latest`, `watch`, `sense`, `demo`); bare `jfp-sensor` = `run` |
 | `vendor/` | Vendored `jfp-contract` (JFP v5.4.0 frames) and `jfp-paradox-core` (`ProofLogger`) — MIT licensed |
 | `tests/` | `client_verify.rs`, `e2e.rs` |
 | `docs/` | Architecture, assessment, security, roadmap (this repo's working memory) |
@@ -100,7 +101,7 @@ Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e
 - `detect_camera` sorts lexicographically (`video10` before `video2`) (COR-02).
 - YOLO internal threshold `0.25` is hardcoded in `pipeline.rs`; the CLI gate default is `0.7` (COR-04).
 - `metadata.noise` is always `0.0` (COR-03).
-- Default subcommand with no args is `demo` (COR-10).
+- Default subcommand with no args starts the camera sensor (`run`); `demo` is explicit (COR-10 resolved 2026-12-22).
 - Default socket is `/tmp/jfp-sensor.sock` (SEC-06); `watch` subscriber queues are unbounded (OPS-01).
 - RTSP URL with password goes into `ffmpeg` argv (SEC-05).
 - Timestamps are wall clock at pipe read, not media PTS (COR-01).
@@ -109,6 +110,6 @@ Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e
 
 ## Contact
 
-- Owner: Jaro Hull — <jarohull@gmail.com> ([@jarohull-ai](https://github.com/jarohull-ai))
+- Owner: Jarosław Kuchta — <jarohull@gmail.com> ([@jarohull-ai](https://github.com/jarohull-ai))
 - Commercial licensing: [COMMERCIAL.md](./COMMERCIAL.md) (written agreement only; contact <jarohull@gmail.com>)
 - Security reports: [docs/SECURITY.md](./docs/SECURITY.md#reporting-a-vulnerability)

@@ -1,11 +1,11 @@
-// Copyright (c) 2026 Jaro Hull (jarohull@gmail.com). All rights reserved.
+// Copyright (c) 2026 Jarosław Kuchta (jarohull@gmail.com). All rights reserved.
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
 //! Camera pipeline: ffmpeg frames -> detector -> tracker -> signed atom ->
 //! JFP-Box gate -> proof chain -> agent hub.
 
-use crate::capture::{Capture, CaptureConfig};
+use crate::capture::{redact_source, Capture, CaptureConfig};
 use crate::daemon::AgentHub;
 use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
 use crate::signing::SensorKey;
@@ -54,12 +54,6 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         }
     };
     let model_id = detector.model_id();
-    if !config.quiet {
-        eprintln!(
-            "jfp-sensor: detector={model_id} camera={} source={}",
-            config.camera_id, config.source
-        );
-    }
 
     let mut capture = Capture::open(&CaptureConfig {
         source: config.source.clone(),
@@ -75,6 +69,24 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         Some(path) => Some(AgentHub::start(path)?),
         None => None,
     };
+    if !config.quiet {
+        eprintln!(
+            "jfp-sensor: camera ready (camera={} source={} detector={})",
+            config.camera_id,
+            redact_source(&config.source),
+            model_id
+        );
+        if let Some(socket) = &config.socket {
+            eprintln!("jfp-sensor: agent socket ready: {}", socket.display());
+            eprintln!("jfp-sensor: ask your agent to run: jfp-sensor sense --seconds 5");
+        }
+        eprintln!(
+            "jfp-sensor: proof log {} | key {}",
+            config.proof_log.display(),
+            config.key_file.display()
+        );
+        eprintln!("jfp-sensor: press Ctrl-C to stop");
+    }
     let gate = JfpBox {
         minimum_confidence: config.min_confidence,
     };

@@ -3,6 +3,7 @@
 **Reviewed commit:** `1120b0c` (branch `main`, code version `v0.1.0`)
 **Review date:** 2026-12-22
 **License note:** the reviewed code is unchanged in `v0.2.0`; the license transition happened at commit `c68ffb3` (see [`LICENSE-HISTORY.md`](../LICENSE-HISTORY.md)).
+**Post-review update (2026-12-22):** first-run bootstrap (`src/setup.rs`), `jfp-sensor setup`, bare `jfp-sensor` = camera sensor, binary renamed to `jfp-sensor`, copyright holder name corrected. See APP-14 and COR-10; test suite is now 23 tests.
 **Reviewer:** AI code review (full source read + `cargo test --all-targets`)
 **Scope:** entire working tree (`src/`, `tests/`, `vendor/`, `.agents/skills/`, README, reports). Not reviewed: live camera hardware (no `/dev/video*` on the review machine), live RTSP streams, long-running stability.
 
@@ -83,7 +84,7 @@ Detailed module map, atom schema, proof-chain format, socket protocol: [ARCHITEC
 - **Deterministic preprocessing:** letterbox 640×480 with fill 114, bilinear resize, per-class NMS 0.45, `[0,1]` clip, degenerate-box drop (`src/detector.rs`).
 - **Model provenance:** `model_id` includes SHA-256 of the ONNX file → `detector_model` in every atom.
 - **Resource discipline:** 1 process per camera, 500-atom in-memory ring, no frames persisted, socket `0600`, key `0600`, small code base (~2.6k lines) without async runtime.
-- **Engineering hygiene:** clippy `-D warnings` clean; vendored crates make a fresh clone self-contained; 18 tests including a real-model e2e; e2e actually ran during this review.
+- **Engineering hygiene:** clippy `-D warnings` clean; vendored crates make a fresh clone self-contained; 23 tests including a real-model e2e; e2e actually ran during this review.
 
 ---
 
@@ -250,11 +251,11 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Direction:** read class labels from model metadata or sidecar file; configurable input shape; ONNX dynamic shape support.
 - **Acceptance:** custom model with N labels produces correct labels; test with a small ONNX or mock.
 
-#### COR-10 — Default subcommand is `demo` (P2, OPEN)
-- **Where:** `src/main.rs:135`.
-- **Impact:** running the binary with no args writes a demo atom to a temp proof log — surprising and potentially confusing for new users/agents.
-- **Direction:** print help and exit non-zero when no subcommand, or require explicit `demo`.
-- **Acceptance:** bare `jfp-sensor` shows help, exits non-zero, writes nothing.
+#### COR-10 — Default subcommand was `demo` (FIXED)
+- **Where:** `src/main.rs`.
+- **Impact:** running the binary with no args wrote a demo atom to a temp proof log — surprising for new users/agents.
+- **Resolution (2026-12-22):** bare `jfp-sensor` now starts the camera sensor with defaults (auto-detect camera, model bootstrap or motion fallback); `demo` must be requested explicitly. This is the deliberate "simplest start" UX for a layperson (see APP-14). The original "print help, exit non-zero" direction was rejected as hostile to first-run users.
+- **Acceptance:** bare `jfp-sensor` starts `run`; `jfp-sensor demo` still emits the dummy atom.
 
 ### 5.4 Documentation & repository hygiene
 
@@ -361,6 +362,13 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Acceptance:** fresh user runs default with zero config and gets working camera sensor; selecting a profile enables its documented switches; tests for precedence/validation; profile list and status documented.
 - **See:** [PROFILES.md](./PROFILES.md).
 
+#### APP-14 — First-run layperson experience (P1, FIXED 2026-12-22)
+- **Goal:** clone → install → start camera → agent can query, with no flags and no manual model setup. The simple default must still be the full engine, not a demo.
+- **Implemented:** bare `jfp-sensor` starts the camera sensor (auto-detects `/dev/video*`); `src/setup.rs` resolves `./models/yolov8n.onnx`, then the data dir, then performs a one-time SHA-256-verified download, and falls back to the motion detector when unavailable; `jfp-sensor setup` checks ffmpeg/camera, prepares the model and installs the agent skill into `~/.agents/skills/` plus existing `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills`; startup prints the socket path and the agent query command; RTSP credentials are redacted in printed sources; the binary target is now `jfp-sensor`.
+- **Acceptance:** covered by unit tests for data dir/model lookup/skill install/redaction and manual first-run checks; e2e still passes.
+- **Remaining (not blocking):** first-run wizard/TUI, config file/profiles (APP-13), gesture interaction (APP-11), packaging (`.deb`/AUR/Homebrew) and systemd user unit.
+- **See:** [VISION.md](./VISION.md) §1–2, [PROFILES.md](./PROFILES.md).
+
 ---
 
 ## 6. Development directions (recommended order)
@@ -370,7 +378,7 @@ Product intent and target profiles: [VISION.md](./VISION.md), [PROFILES.md](./PR
 | Phase | Focus | Findings / tasks | Definition of done |
 |---|---|---|---|
 | **0 — Hardening** (days) | Make "certified atom" true | SEC-01, SEC-02, SEC-03, SEC-04, OPS-07, DOC-02, DOC-01 | Pin keys, verify chain, fail-closed resume, gate verifies or is renamed, CI fails when e2e skipped, docs consistent |
-| **1 — Product** (1–2 weeks) | Laptop agent + ElderCare event system | APP-13, APP-11, APP-01, APP-02, APP-03, APP-12, OPS-03, COR-01, COR-02, COR-03, OPS-01, OPS-02, OPS-05 | Profiles/config TOML, gesture/attention events, zones/rules, state machine, opt-in snapshots, ElderCare heartbeat/alarm/escalation MVP, RTSP reconnect, PTS timestamps, bounded queues |
+| **1 — Product** (1–2 weeks) | Laptop agent + ElderCare event system | APP-14 (done), APP-13, APP-11, APP-01, APP-02, APP-03, APP-12, OPS-03, COR-01, COR-02, COR-03, OPS-01, OPS-02, OPS-05 | Zero-config laptop→agent start, profiles/config TOML, gesture/attention events, zones/rules, state machine, opt-in snapshots, ElderCare heartbeat/alarm/escalation MVP, RTSP reconnect, PTS timestamps, bounded queues |
 | **2 — Scale & quality** | Fleet and custom models | APP-04, APP-07, APP-08, COR-05, COR-06, COR-08, COR-09, OPS-04, OPS-06 | Multi-camera hub, custom ONNX labels, better tracker, versioned schema, metrics/rotation |
 | **3 — Ecosystem** | Platform | APP-05, APP-06, APP-09, APP-10, DOC-05 | Audio, sensor fusion, replay, upstream crates published/CI drift check |
 
@@ -385,7 +393,7 @@ Each task's concrete acceptance criteria live with its finding above; [ROADMAP.m
 3. `SEC-02` (minimal): `jfp-sensor verify <log>` recomputing `entry_hash` and checking `counter`/`prev_hash` continuity.
 4. `OPS-07`: `REQUIRE_E2E=1` env switch in tests.
 5. `COR-02`: numeric sort in `detect_camera`.
-6. `COR-10`: require explicit subcommand.
+6. ~~`COR-10`: require explicit subcommand.~~ Resolved differently: bare `jfp-sensor` starts the camera (APP-14).
 7. `DOC-02`: drop `Cargo.lock` from `.gitignore`.
 8. `SIGTERM` cleanup (`OPS-05`).
 

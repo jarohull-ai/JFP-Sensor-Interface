@@ -14,9 +14,10 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 | `src/detector.rs` | `YoloDetector` (YOLOv8n ONNX, 80 COCO classes, NMS) and `MotionDetector` (frame difference, no model) |
 | `src/tracker.rs` | Greedy IoU tracker with stable `track_id` and `appear` / `track_update` events |
 | `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub |
+| `src/setup.rs` | First-run bootstrap: data directory, model lookup/download with SHA-256, agent skill install, ffmpeg check |
 | `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
 | `src/client.rs` | Signed-atom client: queries the sensor and verifies every Ed25519 signature, rejecting the whole batch on failure |
-| `src/main.rs` | CLI: `run`, `latest`, `watch`, `sense`, `demo` |
+| `src/main.rs` | CLI: `setup`, `run`, `latest`, `watch`, `sense`, `demo`; bare `jfp-sensor` starts the camera sensor |
 | `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
 ## Documentation
@@ -31,19 +32,47 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 
 ## Quick start
 
+### Simplest start (recommended)
+
+Prerequisites: Linux, a Rust toolchain, and `ffmpeg` (e.g. `sudo apt install ffmpeg`).
+
+```bash
+cd ~/Projects/JFP-Sensor-Interface
+
+# 1. Install the `jfp-sensor` command once
+cargo install --path .
+
+# 2. Check the machine, fetch the detector model once, install the agent skill
+jfp-sensor setup
+
+# 3. Start the camera sensor (no flags; /dev/video* is auto-detected)
+jfp-sensor
+```
+
+`jfp-sensor` keeps running in the foreground and serves `/tmp/jfp-sensor.sock`. Ask your AI agent to look through the camera, or query it yourself from another terminal:
+
+```bash
+jfp-sensor sense --seconds 5 --format text
+```
+
+On first start the sensor downloads `yolov8n.onnx` once (12.8 MB, SHA-256 verified) into its data directory. If the download is not possible it falls back to the built-in motion detector instead of failing; `--no-download` disables the download, `--detector motion` skips the model entirely. `jfp-sensor setup` installs the agent skill into `~/.agents/skills/jfp-sensor-sense/` and links it into existing `~/.claude/skills`, `~/.codex/skills`, and `~/.hermes/skills` directories.
+
+### Build and test from source
+
 ```bash
 cd ~/Projects/JFP-Sensor-Interface
 
 # 1. Build and run tests (OFFLINE for model tests if models/ and testdata/ are missing)
 cargo test --all-targets
 
-# 2. Get the detector model (12.8 MB, YOLOv8n static 1x3x480x640, 80 COCO classes)
+# 2. Optional: pre-fetch the detector model (otherwise `jfp-sensor` downloads it
+#    on first start; 12.8 MB, YOLOv8n static 1x3x480x640, 80 COCO classes)
 mkdir -p models testdata
 curl -L -o models/yolov8n.onnx \
   https://huggingface.co/unileon-robotics/YOLO8-ONNX/resolve/main/yolov8n.onnx
 # sha256: fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e6d5e5960e869ccc5a
 
-# 3. Optional demo footage (a still image turned into a 4 s, 2 fps clip)
+# 3. Optional demo footage for the e2e test (a still image turned into a 4 s, 2 fps clip)
 curl -L -o testdata/bus.jpg \
   https://raw.githubusercontent.com/ultralytics/ultralytics/main/ultralytics/assets/bus.jpg
 ffmpeg -y -loop 1 -i testdata/bus.jpg -t 4 -r 2 \
@@ -54,21 +83,24 @@ ffmpeg -y -loop 1 -i testdata/bus.jpg -t 4 -r 2 \
 ### Run on a real camera
 
 ```bash
-# USB webcam (/dev/video0), 2 frames per second analysed
-cargo run --release -- run --source /dev/video0 --camera-id cam-01 \
+# Bare command: first /dev/video* device, defaults, model auto-resolved
+jfp-sensor
+
+# Explicit settings (kept for power users)
+jfp-sensor run --source /dev/video0 --camera-id cam-01 \
   --fps 2 --min-confidence 0.5
 
-# Same, with no --source: the first /dev/video* device is auto-detected
-cargo run --release -- run --camera-id cam-01 --fps 2 --min-confidence 0.5
-
 # IP camera / CCTV over RTSP
-cargo run --release -- run --source rtsp://user:pass@192.168.1.50/stream1 \
+jfp-sensor run --source rtsp://user:pass@192.168.1.50/stream1 \
   --camera-id cam-02 --fps 2 --min-confidence 0.5
+
+# From a source checkout without installing: cargo run --release -- ...
+cargo run --release -- run --source /dev/video0 --camera-id cam-01 --fps 2
 ```
 
 `run` keeps working in the foreground: it prints JFP frames to stdout, appends to `jfp-sensor-proof.jsonl`, and serves `/tmp/jfp-sensor.sock`. Put it in the background (systemd unit, `&`, or tmux) when an agent is supposed to query it.
 
-On a fresh clone, `vendor/` makes the crate self-contained; `models/` and `testdata/` are gitignored, so run the download steps above before using the YOLO detector or the e2e test (or pass `--detector motion` to skip the model). The binary name is `jfp-sensor-interface`; the `jfp-sensor` name is only the CLI's display name.
+On a fresh clone, `vendor/` makes the crate self-contained; `models/` and `testdata/` are gitignored. The model is optional (auto-downloaded on first start, or motion fallback); `testdata/` is only needed for the e2e test. The installed binary name is `jfp-sensor`.
 
 ### Run on a video file (no camera attached)
 
@@ -90,21 +122,23 @@ Any agent that can run a shell command can use the CLI. It reads atoms from the 
 
 ```bash
 # "What did the camera see in the last 5 seconds?"
-cargo run --release -- latest --seconds 5 --format text
+jfp-sensor latest --seconds 5 --format text
 
 # Only people, only this camera
-cargo run --release -- latest --seconds 10 --label person --camera cam-01 --format text
+jfp-sensor latest --seconds 10 --label person --camera cam-01 --format text
 
 # Same verified query via the explicit `sense` command (default output: text)
-cargo run --release -- sense --seconds 10 --label person --camera cam-01
+jfp-sensor sense --seconds 10 --label person --camera cam-01
 
 # Stream new atoms as they appear (Ctrl-C to stop)
-cargo run --release -- watch --label person --format text
+jfp-sensor watch --label person --format text
 
 # Machine-readable JSON (default for latest) or raw JFP v5.4.0 frames
-cargo run --release -- latest --seconds 5 --format json
-cargo run --release -- latest --seconds 5 --format jfp
+jfp-sensor latest --seconds 5 --format json
+jfp-sensor latest --seconds 5 --format jfp
 ```
+
+From a source checkout without `cargo install`, prefix the same commands with `cargo run --release --`.
 
 Example `--format text` line:
 
@@ -145,8 +179,9 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 - `AtomAuth` now carries `key_id`; `auth.signature` is a real Ed25519 signature over the same canonical bytes that `atom_id` hashes. `verify_atom_signature` verifies it and rejects tampered atoms.
 - `ProofChain::new` resumes `prev_hash` and `counter` from the last line of an existing log instead of restarting from the zero seed; `append_atom` includes the full atom and `fsync`s the log.
 - `VisionPayload` was added to `AtomPayload`; existing `Spatial`/`Sonic` variants and the `UniversalBridge` are unchanged.
-- 18 tests total (15 unit + 2 signed-client tests + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear; it skips when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
-- `jfp-sensor-sense` agent skill lives in `.agents/skills/jfp-sensor-sense/SKILL.md`; symlink it into your harness's skills directory (`~/.agents/skills/`, `~/.claude/skills/`, `~/.codex/skills/`, `~/.hermes/skills/`) to make it discoverable on a new machine.
+- First-run bootstrap (`src/setup.rs`): bare `jfp-sensor` starts the camera, resolves the model (`./models/`, data dir, or one-time SHA-256-verified download) with a motion fallback, and `jfp-sensor setup` checks ffmpeg/camera and installs the agent skill. The binary is now `jfp-sensor` (no more `jfp-sensor-interface` mismatch).
+- 23 tests total (20 unit + 2 signed-client tests + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear; it skips when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
+- `jfp-sensor-sense` agent skill lives in `.agents/skills/jfp-sensor-sense/SKILL.md`; `jfp-sensor setup` installs it into `~/.agents/skills/` and links it into existing harness directories (`~/.claude/skills/`, `~/.codex/skills/`, `~/.hermes/skills/`).
 - `latest`, `sense`, and `watch` all verify each atom's Ed25519 signature before printing; a bad signature fails the `latest`/`sense` query and is dropped by `watch`.
 
 ## Known limits (honest list)

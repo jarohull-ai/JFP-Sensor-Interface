@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Jaro Hull (jarohull@gmail.com). All rights reserved.
+// Copyright (c) 2026 Jarosław Kuchta (jarohull@gmail.com). All rights reserved.
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
@@ -7,10 +7,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use jfp_sensor_interface::capture::detect_camera;
 use jfp_sensor_interface::daemon::{watch_atoms, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
+use jfp_sensor_interface::setup;
 use jfp_sensor_interface::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -25,7 +26,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check the environment, prepare the model and install the agent skill.
+    Setup(SetupArgs),
     /// Capture frames, detect objects, emit signed atoms, serve the agent socket.
+    /// This is also what runs when you start `jfp-sensor` with no arguments.
     Run(RunArgs),
     /// Ask the running sensor for recent atoms.
     Latest(LatestArgs),
@@ -35,6 +39,16 @@ enum Command {
     Sense(SenseArgs),
     /// Original dummy atom demo (no camera).
     Demo,
+}
+
+#[derive(Args)]
+struct SetupArgs {
+    /// Do not download the detector model (use a local copy or motion fallback).
+    #[arg(long)]
+    no_download: bool,
+    /// Do not install the agent skill into the local agent harness.
+    #[arg(long = "no-skill")]
+    no_skill: bool,
 }
 
 #[derive(Args)]
@@ -48,9 +62,12 @@ struct RunArgs {
     /// Detector: yolo (ONNX model) or motion (no model needed).
     #[arg(long, default_value = "yolo")]
     detector: String,
-    /// Path to yolov8n.onnx (default: models/yolov8n.onnx).
+    /// Path to yolov8n.onnx (default: models/yolov8n.onnx or auto-download).
     #[arg(long)]
     model: Option<PathBuf>,
+    /// Do not download the detector model automatically; use motion fallback.
+    #[arg(long)]
+    no_download: bool,
     #[arg(long, default_value_t = 2.0)]
     fps: f32,
     #[arg(long, default_value_t = 640)]
@@ -77,6 +94,29 @@ struct RunArgs {
     /// Do not print JFP frames to stdout or progress to stderr.
     #[arg(long)]
     quiet: bool,
+}
+
+impl Default for RunArgs {
+    fn default() -> Self {
+        Self {
+            source: None,
+            camera_id: "cam-01".to_string(),
+            detector: "yolo".to_string(),
+            model: None,
+            no_download: false,
+            fps: 2.0,
+            width: 640,
+            height: 360,
+            min_confidence: 0.7,
+            proof_log: PathBuf::from("jfp-sensor-proof.jsonl"),
+            key_file: PathBuf::from("sensor.key"),
+            socket: PathBuf::from(jfp_sensor_interface::client::DEFAULT_SOCKET),
+            realtime: false,
+            loop_file: false,
+            max_frames: 0,
+            quiet: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -136,18 +176,35 @@ struct SenseArgs {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Demo) {
+    match cli
+        .command
+        .unwrap_or_else(|| Command::Run(RunArgs::default()))
+    {
         Command::Demo => run_demo(),
+        Command::Setup(args) => run_setup(args),
         Command::Run(args) => {
-            let source = args
-                .source
-                .or_else(detect_camera)
-                .ok_or_else(|| "no --source given and no /dev/video* device found".to_string())?;
+            let source = args.source.clone().or_else(detect_camera).ok_or_else(|| {
+                "no camera found (/dev/video*). Connect a webcam, or pass \
+                     --source <device|video file|rtsp://...>; run `jfp-sensor setup` \
+                     to check your environment"
+                    .to_string()
+            })?;
+            let (detector, model) = if args.detector == "yolo" {
+                match &args.model {
+                    Some(path) => ("yolo".to_string(), Some(path.clone())),
+                    None => match setup::resolve_model(None, !args.no_download)? {
+                        Some(path) => ("yolo".to_string(), Some(path)),
+                        None => ("motion".to_string(), None),
+                    },
+                }
+            } else {
+                (args.detector.clone(), args.model.clone())
+            };
             run(RunConfig {
                 source,
                 camera_id: args.camera_id,
-                model: args.model,
-                detector: args.detector,
+                model,
+                detector,
                 fps: args.fps,
                 width: args.width,
                 height: args.height,
@@ -265,6 +322,51 @@ fn print_atoms(atoms: &[Atom], format: OutputFormat) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn run_setup(args: SetupArgs) -> Result<(), Box<dyn std::error::Error>> {
+    println!("jfp-sensor setup");
+    if setup::ffmpeg_available() {
+        println!("[ok] ffmpeg found");
+    } else {
+        println!("[!] ffmpeg not found — install it first (e.g. `sudo apt install ffmpeg`)");
+    }
+
+    match detect_camera() {
+        Some(camera) => println!("[ok] camera detected: {camera}"),
+        None => println!(
+            "[!] no /dev/video* camera found — connect a webcam, or pass \
+             --source <device|video file|rtsp://...> to `jfp-sensor run`"
+        ),
+    }
+
+    match setup::resolve_model(None, !args.no_download) {
+        Ok(Some(path)) => println!("[ok] detector model ready: {}", path.display()),
+        Ok(None) => println!(
+            "[ok] detector model not installed — the sensor will use the built-in \
+             motion detector (works without a download; object names need the model)"
+        ),
+        Err(error) => println!("[!] detector model problem: {error}"),
+    }
+
+    if !args.no_skill {
+        match std::env::var_os("HOME") {
+            Some(home) => {
+                for line in setup::install_skill(Path::new(&home))? {
+                    println!("[ok] {line}");
+                }
+            }
+            None => println!("[!] HOME is not set — cannot install the agent skill automatically"),
+        }
+    }
+
+    println!();
+    println!("Next steps:");
+    println!("  1. Start the sensor:   jfp-sensor");
+    println!(
+        "  2. Ask your agent:     \"What does the camera see?\"  (it runs `jfp-sensor sense --seconds 5`)"
+    );
+    Ok(())
 }
 
 fn run_demo() -> Result<(), Box<dyn std::error::Error>> {

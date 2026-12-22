@@ -53,9 +53,10 @@ There is a second, model-agnostic path used by library consumers and tests: `Uni
 | `src/detector.rs` | Object detectors + preprocessing/NMS | `ObjectDetector` trait, `YoloDetector`, `MotionDetector` |
 | `src/tracker.rs` | Greedy IoU multi-object tracker | `Tracker::update`, `TrackedDetection` |
 | `src/pipeline.rs` | Wires capture → detect → track → sign → gate → chain → hub | `RunConfig`, `run` |
+| `src/setup.rs` | First-run bootstrap: data dir, model lookup/download with SHA-256, ffmpeg check, agent skill install | `resolve_model`, `download_default_model`, `install_skill`, `ffmpeg_available` |
 | `src/daemon.rs` | Local socket hub and server-side client helpers | `AgentHub`, `Filter`, `query_latest`, `watch_atoms` |
 | `src/client.rs` | Verified client query helper | `Query`, `query`, `verify` |
-| `src/main.rs` | CLI | `run`, `latest`, `watch`, `sense`, `demo` |
+| `src/main.rs` | CLI; bare `jfp-sensor` starts the camera sensor | `setup`, `run` (default), `latest`, `watch`, `sense`, `demo` |
 | `vendor/jfp-contract` | JFP v5.4.0 text frame format | `JfpMessage` |
 | `vendor/jfp-paradox-core` | SHA-256 JSONL proof logger | `ProofLogger` |
 | `.agents/skills/jfp-sensor-sense/SKILL.md` | Agent skill describing how to start/query/verify the sensor | — |
@@ -137,13 +138,15 @@ Request fields (all optional except `op`):
 
 | Command | Purpose |
 |---|---|
+| *(no command)* | Starts the camera sensor: same as `run` with defaults (auto-detect camera, model auto-resolved or motion fallback) |
+| `setup` | Check ffmpeg/camera, prepare/download the model once, install the agent skill into local harness dirs |
 | `run` | Start capture → detect → track → sign → gate → chain → hub |
 | `latest` | Verified query of recent atoms (`json` default, `jfp`, `text`) |
 | `sense` | Same verified query as `latest`, `text` default (explicit agent-facing command) |
 | `watch` | Verified streaming of new atoms (`text` default) |
-| `demo` | Emit one dummy Spatial atom to a temp proof log; **default when no subcommand is given** |
+| `demo` | Emit one dummy Spatial atom to a temp proof log (explicit only) |
 
-`run` auto-detects the first `/dev/video*` when `--source` is omitted. Detector choices: `yolo` (default, requires `models/yolov8n.onnx` or `--model`) and `motion` (no model).
+`run` auto-detects the first `/dev/video*` when `--source` is omitted. Detector choices: `yolo` (default; resolves `./models/yolov8n.onnx`, then the data dir, then a one-time SHA-256-verified download; falls back to `motion` when unavailable) and `motion` (no model). `--no-download` disables the automatic download.
 
 ## Trust boundaries
 
@@ -159,4 +162,4 @@ Request fields (all optional except `op`):
 - Frames are held in memory only; no frame snapshots are written.
 - Hub holds up to 500 atoms in a `VecDeque`.
 - `ProofChain` grows without bound; `fsync` per accepted atom.
-- Test suite: 18 tests (`cargo test --all-targets`): 15 unit, 2 signed-client tests, 1 end-to-end on `testdata/bus.mp4`. E2E and capture tests skip silently when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` is missing.
+- Test suite: 23 tests (`cargo test --all-targets`): 20 unit, 2 signed-client tests, 1 end-to-end on `testdata/bus.mp4`. E2E and capture tests skip silently when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` is missing.

@@ -55,8 +55,9 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T1.15** Agent interaction events: attention/wave ("notice me") and stop gesture ("don't do that") as signed atoms + skill/tool flow | APP-11 | Demo/synthetic clip emits gesture atoms; agent can subscribe and react; skill updated; tests | `src/detector.rs` (pose/gesture detector), `src/pipeline.rs`, `.agents/skills/jfp-sensor-sense/SKILL.md` |
 | [ ] | **T1.16** ElderCare MVP: heartbeat `status_ok` atoms, immobility timer, fall rule, respiration rule (modality per VISION §7), alarm escalation with retry/ack, opt-in snapshot, consent + non-medical disclaimer | APP-12 | Scripted scenarios emit heartbeat / immobility / fall / missing-heartbeat alarm; mock escalation endpoint retry+ack; docs + disclaimer; negative tests | new `src/eldercare.rs`/rules, `src/pipeline.rs`, notification adapter, `docs/profiles/eldercare.md` |
 | [ ] | **T1.17** Profile/preset system (`--profile`, config TOML, precedence + validation) | APP-13 | Zero-config default works; `eldercare`/`object-security` profiles enable documented switches; tests | `src/config.rs`, `src/main.rs`, `docs/PROFILES.md`, README |
+| [x] | **T1.18** First-run layperson UX: bare `jfp-sensor` starts the camera, model auto-download with SHA-256 + motion fallback, `jfp-sensor setup` (ffmpeg/camera check + agent skill install), friendly startup/error text, RTSP credential redaction in logs, binary renamed to `jfp-sensor` | APP-14, COR-10 | done 2026-12-22: unit tests for data dir/model lookup/skill install/redaction; manual first-run check; e2e green | `src/setup.rs`, `src/main.rs`, `src/pipeline.rs`, `src/capture.rs`, `Cargo.toml`, `SKILL.md`, README |
 
-**Phase 1 exit criteria:** simple default laptop→agent sensor works out of the box; profiles/config documented and validated; events/state machine/zones/rules; ElderCare MVP alarms proven by tests and not reliant on unpinned keys/unverifiable logs.
+**Phase 1 exit criteria:** simple default laptop→agent sensor works out of the box (already true for capture + verified atoms; remaining: gestures, profiles, ElderCare); profiles/config documented and validated; events/state machine/zones/rules; ElderCare MVP alarms proven by tests and not reliant on unpinned keys/unverifiable logs.
 
 ---
 
@@ -72,7 +73,7 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T2.6** Metrics/health endpoint + structured logs | OPS-04 | Counters exposed without debugger; fields documented | `src/pipeline.rs`, `src/daemon.rs`, `src/main.rs` |
 | [ ] | **T2.7** Proof log rotation + retention + batch fsync option | OPS-06 | Rotation preserves chain; verifier follows; configurable retention | `src/lib.rs`, verifier, config |
 | [ ] | **T2.8** `latest` truncation flag + consistent camera filter semantics | COR-07 | Response says truncated; filter tests; docs | `src/daemon.rs`, `src/client.rs` |
-| [ ] | **T2.9** Require explicit subcommand (no implicit `demo`) | COR-10 | Bare binary shows help, non-zero exit, no files written | `src/main.rs` |
+| [x] | **T2.9** Bare invocation policy | COR-10 | done 2026-12-22: bare `jfp-sensor` starts the camera sensor (simple default); `demo` explicit; help still via `--help` | `src/main.rs` |
 | [ ] | **T2.10** Key rotation / revocation procedure | SEC-07 | Documented; verifier honors revoked/retired keys; test | `src/signing.rs`, config, docs |
 | [ ] | **T2.11** Vendor drift check (CI or script) | DOC-05 | Drift vs pinned upstream reported | `scripts/`, CI |
 

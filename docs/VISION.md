@@ -27,7 +27,7 @@ For implementation status and known gaps see [TECHNICAL-ASSESSMENT.md](./TECHNIC
   - user waves → agent notices (`attention` / `gesture` event, "zauważ mnie");
   - user gestures "stop / don't do that" → agent reacts (pauses an action, stops a plan);
   - agent uses presence/absence as context for conversation/automation.
-- Current implementation covers capture, YOLO/motion detection, tracking, signing, proof chain, and verified queries. **Not yet implemented:** gesture/attention events, agent-facing interaction loop, first-run wizard, config file/profiles (see APP-11, T1.1, T1.15).
+- Current implementation covers capture, YOLO/motion detection, tracking, signing, proof chain, and verified queries. First-run setup is implemented (`jfp-sensor setup`, model auto-download with motion fallback, skill install, bare `jfp-sensor` starts the camera). **Not yet implemented:** gesture/attention events, agent-facing interaction loop, config file/profiles, packaged installers (see APP-11, APP-13, APP-14, T1.1, T1.15).
 
 ## 3. Flagship next step: 24/7 care supervision ("ElderCare")
 

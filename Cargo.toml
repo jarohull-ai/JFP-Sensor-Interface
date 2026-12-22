@@ -4,11 +4,15 @@ version = "0.2.0"
 edition = "2021"
 description = "JFP Sensor Interface: confidence-gated certified atoms and proof-chain logging"
 license-file = "LICENSE"
-authors = ["Jaro Hull <jarohull@gmail.com>"]
+authors = ["Jarosław Kuchta <jarohull@gmail.com>"]
 repository = "https://github.com/jarohull-ai/JFP-Sensor-Interface"
 readme = "README.md"
 keywords = ["jfp", "sensor", "perception", "proof-chain", "atom-stream"]
 categories = ["science", "encoding", "data-structures"]
+
+[[bin]]
+name = "jfp-sensor"
+path = "src/main.rs"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }

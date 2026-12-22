@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Jaro Hull (jarohull@gmail.com). All rights reserved.
+// Copyright (c) 2026 Jarosław Kuchta (jarohull@gmail.com). All rights reserved.
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
@@ -15,6 +15,7 @@ pub mod client;
 pub mod daemon;
 pub mod detector;
 pub mod pipeline;
+pub mod setup;
 pub mod signing;
 pub mod tracker;
 

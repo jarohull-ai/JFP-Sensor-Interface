@@ -9,7 +9,7 @@ JFP-Sensor-Interface is **source-available under a dual-license model**:
 
 This file explains the policy in plain language. It is **not legal advice** and not itself a license or an offer. The text of [`LICENSE`](./LICENSE) governs all non-commercial use; if this summary and the license text conflict, the license text wins. Commercial rights exist only under a separate written agreement signed by the copyright holder.
 
-Copyright holder: **Jaro Hull** — <jarohull@gmail.com> — [github.com/jarohull-ai](https://github.com/jarohull-ai)
+Copyright holder: **Jarosław Kuchta** — <jarohull@gmail.com> — [github.com/jarohull-ai](https://github.com/jarohull-ai)
 
 > **Version boundary:** from `v0.2.0` (commit `c68ffb3`, 2026-12-22) this repository is licensed under PolyForm Noncommercial 1.0.0 + commercial license. The earlier `v0.1.0` (up to commit `1120b0c`) was published under MIT **only for copies obtained before the transition** — see [LICENSE-HISTORY.md](./LICENSE-HISTORY.md). Vendored crates remain MIT.
 

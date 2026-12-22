@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Jaro Hull (jarohull@gmail.com). All rights reserved.
+// Copyright (c) 2026 Jarosław Kuchta (jarohull@gmail.com). All rights reserved.
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
@@ -88,9 +88,13 @@ impl Capture {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
 
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("cannot start ffmpeg: {error}"))?;
+        let mut child = command.spawn().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "cannot start ffmpeg: not found in PATH (install it first, e.g. `sudo apt install ffmpeg`)".to_string()
+            } else {
+                format!("cannot start ffmpeg: {error}")
+            }
+        })?;
         let stdout = child
             .stdout
             .take()
@@ -133,6 +137,19 @@ impl Drop for Capture {
     }
 }
 
+/// Hide credentials in an RTSP/stream URL before printing it to logs or UI.
+pub fn redact_source(source: &str) -> String {
+    if let Some(scheme_end) = source.find("://") {
+        let rest = &source[scheme_end + 3..];
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            return format!("{}://***@{}", &source[..scheme_end], &rest[at + 1..]);
+        }
+    }
+    source.to_string()
+}
+
 /// Best-effort auto-detection of a V4L2 camera device on Linux.
 /// Returns the first `/dev/videoN` that exists (sorted numerically).
 pub fn detect_camera() -> Option<String> {
@@ -151,6 +168,19 @@ pub fn detect_camera() -> Option<String> {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn redact_source_hides_rtsp_credentials() {
+        assert_eq!(
+            redact_source("rtsp://user:secret@192.168.1.50/stream1"),
+            "rtsp://***@192.168.1.50/stream1"
+        );
+        assert_eq!(
+            redact_source("rtsp://192.168.1.50/stream1"),
+            "rtsp://192.168.1.50/stream1"
+        );
+        assert_eq!(redact_source("/dev/video0"), "/dev/video0");
+    }
 
     #[test]
     fn capture_reads_frames_from_sample_video() {
