@@ -27,6 +27,8 @@ pub struct Config {
     pub sensor: SensorConfig,
     #[serde(default)]
     pub thresholds: BTreeMap<String, f32>,
+    #[serde(default)]
+    pub actions: Vec<ActionRule>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -42,9 +44,105 @@ pub struct SensorConfig {
     pub min_confidence: Option<f32>,
     pub gestures: Option<bool>,
     pub heartbeat_seconds: Option<u64>,
+    pub actions_enabled: Option<bool>,
     pub proof_log: Option<PathBuf>,
     pub key_file: Option<PathBuf>,
     pub socket: Option<PathBuf>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_cooldown_seconds() -> f64 {
+    3.0
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActionRule {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub label: String,
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub min_confidence: Option<f32>,
+    #[serde(default = "default_cooldown_seconds")]
+    pub cooldown_seconds: f64,
+    pub exec: Vec<String>,
+}
+
+impl ActionRule {
+    pub fn validate(&self, index: usize) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err(format!("config [[actions]][{index}].name cannot be empty"));
+        }
+        if self.label.trim().is_empty() {
+            return Err(format!(
+                "config [[actions]] '{}' label cannot be empty",
+                self.name
+            ));
+        }
+        if let Some(event) = &self.event {
+            if event.trim().is_empty() {
+                return Err(format!(
+                    "config [[actions]] '{}' event cannot be empty (omit it to match any event)",
+                    self.name
+                ));
+            }
+        }
+        if let Some(min_confidence) = self.min_confidence {
+            if !min_confidence.is_finite() || !(0.0..=1.0).contains(&min_confidence) {
+                return Err(format!(
+                    "config [[actions]] '{}' min_confidence must be in [0.0, 1.0] (got {min_confidence})",
+                    self.name
+                ));
+            }
+        }
+        if !self.cooldown_seconds.is_finite() || self.cooldown_seconds < 0.0 {
+            return Err(format!(
+                "config [[actions]] '{}' cooldown_seconds must be a non-negative finite number (got {})",
+                self.name, self.cooldown_seconds
+            ));
+        }
+        if self.exec.is_empty() || self.exec[0].trim().is_empty() {
+            return Err(format!(
+                "config [[actions]] '{}' exec must be a non-empty argv array",
+                self.name
+            ));
+        }
+        if is_shell_command_invocation(&self.exec) {
+            return Err(format!(
+                "config [[actions]] '{}' must execute a program directly (argv array), not a shell '-c' command",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_shell_command_invocation(exec: &[String]) -> bool {
+    let Some(program) = exec.first() else {
+        return false;
+    };
+    let basename = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program.as_str());
+    let is_shell = matches!(
+        basename,
+        "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "ash" | "csh" | "tcsh"
+    );
+    if !is_shell {
+        return false;
+    }
+    exec.iter().skip(1).any(|arg| {
+        arg == "-c"
+            || arg == "--command"
+            || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c'))
+    })
 }
 
 impl Config {
@@ -102,6 +200,9 @@ impl Config {
                     "config [thresholds].{label} must be in [0.0, 1.0] (got {threshold})"
                 ));
             }
+        }
+        for (index, rule) in self.actions.iter().enumerate() {
+            rule.validate(index)?;
         }
         Ok(())
     }
@@ -213,8 +314,9 @@ fps = 2.0
 width = 640
 height = 360
 min_confidence = 0.7
-gestures = true                   # enable hand-wave attention detector
+gestures = true                   # enable hand-wave and cover_lens detector
 heartbeat_seconds = 10            # stationary track_update interval in seconds
+actions_enabled = false           # opt-in: set true to run [[actions]] rules
 # proof_log = "~/.local/share/jfp-sensor/jfp-sensor-proof.jsonl"
 # key_file = "~/.local/share/jfp-sensor/sensor.key"
 # socket = "/run/user/1000/jfp-sensor.sock"
@@ -223,11 +325,20 @@ heartbeat_seconds = 10            # stationary track_update interval in seconds
 # Optional per-label confidence overrides (0.0..=1.0):
 # person = 0.70
 # wave = 0.75
+
+# Optional action rules (executed directly via argv without a shell;
+# atom metadata is passed in JFP_LABEL, JFP_EVENT, JFP_CONFIDENCE, JFP_CAMERA_ID, JFP_ATOM_ID).
+# [[actions]]
+# name = "notify-wave"
+# label = "wave"
+# event = "wave"
+# cooldown_seconds = 3.0
+# exec = ["omarchy-notification-send", "JFP Sensor", "Wave detected"]
 "#
         .to_string(),
         Profile::DeskDemo => r#"# JFP-Sensor-Interface configuration (profile: desk-demo)
-# Responsive desktop / agent interaction preset.
-# CLI flags always override values set in this file.
+# Responsive desktop / agent interaction preset with safe opt-in actions.
+# CLI flags always override values set in this file (pass --no-actions to disable actions).
 
 [sensor]
 # source = "/dev/video0"
@@ -239,14 +350,42 @@ height = 360
 min_confidence = 0.65
 gestures = true
 heartbeat_seconds = 5
+actions_enabled = true
 
 [thresholds]
 person = 0.65
 wave = 0.70
+
+[[actions]]
+name = "notify-wave"
+enabled = true
+label = "wave"
+event = "wave"
+min_confidence = 0.70
+cooldown_seconds = 3.0
+exec = ["omarchy-notification-send", "JFP Sensor", "Wave detected"]
+
+# Ready-to-enable examples (uncomment to activate):
+#
+# [[actions]]
+# name = "cover-lens-mute-or-lock"
+# label = "cover_lens"
+# event = "cover_lens"
+# cooldown_seconds = 5.0
+# exec = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]
+# # or lock screen: exec = ["omarchy-lock-screen"]
+#
+# [[actions]]
+# name = "away-pause-or-notify"
+# label = "person"
+# event = "disappear"
+# cooldown_seconds = 10.0
+# exec = ["omarchy-notification-send", "JFP Sensor", "Person left the desk"]
+# # or pause media: exec = ["playerctl", "pause"]
 "#
         .to_string(),
         Profile::Guard => r#"# JFP-Sensor-Interface configuration (profile: guard)
-# Higher-confidence presence monitoring (gestures disabled to save CPU).
+# Higher-confidence presence monitoring (gestures and actions disabled by default).
 # CLI flags always override values set in this file.
 
 [sensor]
@@ -259,10 +398,19 @@ height = 360
 min_confidence = 0.8
 gestures = false
 heartbeat_seconds = 30
+actions_enabled = false
 
 [thresholds]
 person = 0.75
 car = 0.80
+
+# [[actions]]
+# name = "person-alert"
+# label = "person"
+# event = "appear"
+# min_confidence = 0.80
+# cooldown_seconds = 10.0
+# exec = ["omarchy-notification-send", "JFP Guard", "Person detected"]
 "#
         .to_string(),
     }
@@ -360,5 +508,43 @@ mod tests {
         let bad_heartbeat = "[sensor]\nheartbeat_seconds = 0\n";
         let parsed: Config = toml::from_str(bad_heartbeat).expect("parses");
         assert!(parsed.validate().is_err());
+
+        let empty_exec = r#"
+[[actions]]
+name = "empty"
+label = "wave"
+exec = []
+"#;
+        let parsed: Config = toml::from_str(empty_exec).expect("parses");
+        assert!(parsed.validate().is_err());
+
+        let neg_cooldown = r#"
+[[actions]]
+name = "neg"
+label = "wave"
+cooldown_seconds = -1.0
+exec = ["notify-send", "hi"]
+"#;
+        let parsed: Config = toml::from_str(neg_cooldown).expect("parses");
+        assert!(parsed.validate().is_err());
+
+        let shell_c = r#"
+[[actions]]
+name = "shell"
+label = "wave"
+exec = ["/bin/sh", "-c", "echo hi"]
+"#;
+        let parsed: Config = toml::from_str(shell_c).expect("parses");
+        assert!(parsed.validate().is_err());
+
+        let desk = toml::from_str::<Config>(&render_template(Profile::DeskDemo)).expect("desk");
+        assert_eq!(desk.sensor.actions_enabled, Some(true));
+        assert_eq!(desk.actions.len(), 1);
+        assert_eq!(desk.actions[0].label, "wave");
+
+        let observe =
+            toml::from_str::<Config>(&render_template(Profile::Observe)).expect("observe");
+        assert_eq!(observe.sensor.actions_enabled, Some(false));
+        assert!(observe.actions.is_empty());
     }
 }

@@ -47,6 +47,8 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
         quiet: true,
         emit_stdout: false,
         gestures: false,
+        actions_enabled: false,
+        actions: Vec::new(),
     };
 
     run(run_config(2)).expect("first pipeline run");
@@ -151,6 +153,8 @@ fn wave_gesture_emits_signed_atom() {
         quiet: true,
         emit_stdout: false,
         gestures: true,
+        actions_enabled: false,
+        actions: Vec::new(),
     })
     .expect("wave pipeline run");
 

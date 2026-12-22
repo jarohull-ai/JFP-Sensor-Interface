@@ -165,6 +165,9 @@ struct RunArgs {
     /// Disable the built-in wave/attention gesture heuristic.
     #[arg(long)]
     no_gestures: bool,
+    /// Disable all [[actions]] rules even if enabled in config.toml.
+    #[arg(long = "no-actions")]
+    no_actions: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -332,6 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 quiet: args.quiet,
                 emit_stdout: !args.quiet,
                 gestures: resolved.gestures,
+                actions_enabled: resolved.actions_enabled,
+                actions: cfg.actions,
             });
             remove_state_if_owned();
             result?;
@@ -538,6 +543,7 @@ struct ResolvedRunSettings {
     min_confidence: f32,
     heartbeat_seconds: u64,
     gestures: bool,
+    actions_enabled: bool,
     proof_log: PathBuf,
     key_file: PathBuf,
     socket: PathBuf,
@@ -577,6 +583,11 @@ fn resolve_run_settings(
     } else {
         cfg.sensor.gestures.unwrap_or(true)
     };
+    let actions_enabled = if args.no_actions {
+        false
+    } else {
+        cfg.sensor.actions_enabled.unwrap_or(false)
+    };
     ResolvedRunSettings {
         source: args.source.clone().or_else(|| cfg.sensor.source.clone()),
         camera_id: args
@@ -602,6 +613,7 @@ fn resolve_run_settings(
             .or(cfg.sensor.heartbeat_seconds)
             .unwrap_or(10),
         gestures,
+        actions_enabled,
         proof_log: args
             .proof_log
             .clone()
@@ -659,6 +671,9 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs, resolved: &Reso
     }
     if !resolved.gestures {
         command.arg("--no-gestures");
+    }
+    if !resolved.actions_enabled {
+        command.arg("--no-actions");
     }
 }
 
@@ -835,6 +850,8 @@ struct StatusJson {
     buffered_atoms: Option<usize>,
     detector: Option<String>,
     camera_id: Option<String>,
+    actions_enabled: Option<bool>,
+    actions_count: Option<usize>,
 }
 
 fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -861,6 +878,8 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     buffered_atoms: live.as_ref().map(|s| s.buffered_atoms),
                     detector: live.as_ref().and_then(|s| s.detector.clone()),
                     camera_id: live.as_ref().and_then(|s| s.camera_id.clone()),
+                    actions_enabled: live.as_ref().map(|s| s.actions_enabled),
+                    actions_count: live.as_ref().map(|s| s.actions_count),
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -884,6 +903,11 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(camera_id) = status.camera_id {
                     println!("  camera_id: {camera_id}");
                 }
+                if status.actions_enabled {
+                    println!("  actions:   enabled ({} rule(s))", status.actions_count);
+                } else {
+                    println!("  actions:   off");
+                }
             }
         }
         Some((_, socket)) => {
@@ -897,6 +921,8 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     buffered_atoms: None,
                     detector: None,
                     camera_id: None,
+                    actions_enabled: None,
+                    actions_count: None,
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -917,6 +943,8 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     buffered_atoms: None,
                     detector: None,
                     camera_id: None,
+                    actions_enabled: None,
+                    actions_count: None,
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -1052,6 +1080,7 @@ mod tests {
                 min_confidence: Some(0.8),
                 gestures: Some(false),
                 heartbeat_seconds: Some(30),
+                actions_enabled: Some(true),
                 socket: Some(PathBuf::from("/tmp/from-config.sock")),
                 ..SensorConfig::default()
             },
@@ -1066,6 +1095,7 @@ mod tests {
         assert_eq!(from_cfg.min_confidence, 0.8);
         assert!(!from_cfg.gestures);
         assert_eq!(from_cfg.heartbeat_seconds, 30);
+        assert!(from_cfg.actions_enabled);
         assert_eq!(from_cfg.socket, PathBuf::from("/tmp/from-config.sock"));
 
         let cli_override = resolve_run_settings(
@@ -1074,6 +1104,7 @@ mod tests {
                 camera_id: Some("cli-cam".to_string()),
                 fps: Some(1.0),
                 heartbeat_seconds: Some(5),
+                no_actions: true,
                 socket: Some(PathBuf::from("/tmp/from-cli.sock")),
                 ..RunArgs::default()
             },
@@ -1084,6 +1115,7 @@ mod tests {
         assert_eq!(cli_override.camera_id, "cli-cam");
         assert_eq!(cli_override.fps, 1.0);
         assert_eq!(cli_override.heartbeat_seconds, 5);
+        assert!(!cli_override.actions_enabled);
         assert_eq!(cli_override.socket, PathBuf::from("/tmp/from-cli.sock"));
     }
 }

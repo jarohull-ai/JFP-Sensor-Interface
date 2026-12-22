@@ -5,7 +5,9 @@
 //! Camera pipeline: ffmpeg frames -> detector -> tracker -> signed atom ->
 //! JFP-Box gate -> proof chain -> agent hub.
 
+use crate::actions::ActionRunner;
 use crate::capture::{redact_source, Capture, CaptureConfig};
+use crate::config::ActionRule;
 use crate::daemon::{AgentHub, HubInfo};
 use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
 use crate::gesture::WaveDetector;
@@ -59,6 +61,8 @@ pub struct RunConfig {
     pub quiet: bool,
     pub emit_stdout: bool,
     pub gestures: bool,
+    pub actions_enabled: bool,
+    pub actions: Vec<ActionRule>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -72,6 +76,7 @@ fn process_vision(
     thresholds: &BTreeMap<String, f32>,
     chain: &mut ProofChain,
     hub: Option<&AgentHub>,
+    action_runner: &mut ActionRunner,
     emit_stdout: bool,
     atoms: &mut u64,
     skipped: &mut u64,
@@ -118,6 +123,7 @@ fn process_vision(
             if let Some(hub) = hub {
                 hub.publish(&accepted);
             }
+            action_runner.handle_atom(&accepted);
             *atoms += 1;
         }
         Err(ValidationError::ConfidenceTooLow { .. }) => {
@@ -168,6 +174,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     let mut chain = ProofChain::open(&config.proof_log, "0".repeat(64))?;
     let mut tracker = Tracker::with_update_interval_secs(config.heartbeat_seconds.max(1));
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
+    let mut action_runner = ActionRunner::new(config.actions_enabled, config.actions.clone());
     let hub = match &config.socket {
         Some(path) => Some(AgentHub::start_with_metadata(
             path,
@@ -176,6 +183,8 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                 proof_log: Some(config.proof_log.clone()),
                 detector: Some(model_id.clone()),
                 camera_id: Some(config.camera_id.clone()),
+                actions_enabled: action_runner.is_enabled(),
+                actions_count: action_runner.active_rule_count(),
             },
         )?),
         None => None,
@@ -207,6 +216,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         let Some(frame) = capture.next_frame()? else {
             break;
         };
+        action_runner.reap_children();
         frames += 1;
         let frame_sha256 = frame.sha256_hex();
         let frame_id = format!("{}:f-{:06}", config.camera_id, frame.seq);
@@ -234,6 +244,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                     &config.thresholds,
                     &mut chain,
                     hub.as_ref(),
+                    &mut action_runner,
                     config.emit_stdout,
                     &mut atoms,
                     &mut skipped,
@@ -280,6 +291,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                     &config.thresholds,
                     &mut chain,
                     hub.as_ref(),
+                    &mut action_runner,
                     config.emit_stdout,
                     &mut atoms,
                     &mut skipped,
