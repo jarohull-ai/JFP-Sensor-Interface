@@ -2,17 +2,22 @@
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
-//! Lightweight motion heuristic for a human "wave / notice me / stop" gesture.
+//! Lightweight motion heuristics for human attention and interaction gestures
+//! (`wave`, `cover_lens`, and wave-armed `swipe_left` / `swipe_right`).
 //!
 //! No extra ML model is required: consecutive frames are reduced to a small
-//! luminance grid, the centroid of the moving region is tracked, and a wave is
-//! reported when that centroid oscillates left-right several times within a
-//! short window. Whole-frame changes (camera shake, lights switching) and
-//! monotonic movement (walking across the frame) are ignored.
+//! luminance grid:
+//! - `cover_lens` triggers when the frame stays very dark and flat (hand over
+//!   the camera lens) for ~0.8 s.
+//! - `wave` triggers when the centroid of a moving region oscillates left-right
+//!   several times within a short window, opening a 5 s arming window.
+//! - `swipe_left` / `swipe_right` trigger **only** inside that post-wave arming
+//!   window (after a 0.6 s settle delay) on a clear one-way horizontal sweep,
+//!   and immediately disarm the window.
 //!
-//! This is a deliberately small MVP. The resulting `wave` atom is a heuristic
-//! hint for the agent, not a calibrated gesture classifier; see README and
-//! `docs/TECHNICAL-ASSESSMENT.md` (APP-11).
+//! Whole-frame changes (camera shake, lights switching), tiny micro-motion, and
+//! unarmed linear movement are ignored. See `docs/TECHNICAL-ASSESSMENT.md`
+//! (APP-11) and `docs/ROADMAP.md`.
 
 use crate::capture::Frame;
 use std::collections::VecDeque;
@@ -28,6 +33,20 @@ const MIN_SAMPLES: usize = 6;
 const WINDOW_SECONDS: f32 = 1.6;
 const GAP_SECONDS: f32 = 0.45;
 const COOLDOWN_SECONDS: f32 = 2.0;
+
+const COVER_MAX_MEAN_LUMA: f32 = 14.0;
+const COVER_MAX_VARIANCE: f32 = 36.0;
+const COVER_HOLD_SECONDS: f32 = 0.8;
+const COVER_COOLDOWN_SECONDS: f32 = 3.0;
+const COVER_CONFIDENCE: f32 = 0.90;
+
+const ARM_DELAY_SECONDS: f32 = 0.6;
+const ARM_WINDOW_SECONDS: f32 = 5.0;
+const SWIPE_WINDOW_SECONDS: f32 = 1.0;
+const SWIPE_MIN_SAMPLES: usize = 4;
+const SWIPE_MIN_SPAN_X: f32 = 0.25;
+const SWIPE_ASPECT_RATIO: f32 = 1.5;
+const SWIPE_STEP_EPSILON: f32 = 0.008;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GestureDetection {
@@ -49,8 +68,13 @@ pub struct WaveDetector {
     fps: f32,
     prev_grid: Option<Vec<u8>>,
     samples: VecDeque<Sample>,
+    swipe_samples: VecDeque<Sample>,
     frame_index: u64,
     last_emit: Option<u64>,
+    dark_frames: u64,
+    last_cover_emit: Option<u64>,
+    armed_from: Option<u64>,
+    armed_until: Option<u64>,
 }
 
 impl WaveDetector {
@@ -59,8 +83,13 @@ impl WaveDetector {
             fps: fps.max(1.0),
             prev_grid: None,
             samples: VecDeque::new(),
+            swipe_samples: VecDeque::new(),
             frame_index: 0,
             last_emit: None,
+            dark_frames: 0,
+            last_cover_emit: None,
+            armed_from: None,
+            armed_until: None,
         }
     }
 
@@ -68,11 +97,58 @@ impl WaveDetector {
         (self.fps * seconds).round().max(1.0) as u64
     }
 
-    /// Feed the next frame; returns a `wave` detection when oscillation is
-    /// recognised.
+    fn disarm(&mut self) {
+        self.armed_from = None;
+        self.armed_until = None;
+        self.swipe_samples.clear();
+    }
+
+    fn is_armed_now(&mut self) -> bool {
+        let (Some(from), Some(until)) = (self.armed_from, self.armed_until) else {
+            return false;
+        };
+        if self.frame_index > until {
+            self.disarm();
+            return false;
+        }
+        self.frame_index >= from
+    }
+
+    /// Feed the next frame; returns a gesture detection (`cover_lens`, `wave`,
+    /// or wave-armed `swipe_left` / `swipe_right`) when recognised.
     pub fn update(&mut self, frame: &Frame) -> Option<GestureDetection> {
         self.frame_index += 1;
+        let valid_rgb = frame.width > 0
+            && frame.height > 0
+            && frame.rgb.len() >= (frame.width as usize) * (frame.height as usize) * 3;
         let grid = grid_luma(frame);
+
+        if valid_rgb {
+            let (mean_luma, variance) = grid_luma_stats(&grid);
+            if mean_luma <= COVER_MAX_MEAN_LUMA && variance <= COVER_MAX_VARIANCE {
+                self.dark_frames += 1;
+                self.samples.clear();
+                self.disarm();
+                self.prev_grid = Some(grid);
+                let hold_met = self.dark_frames >= self.frames(COVER_HOLD_SECONDS);
+                let cooldown_ok = self.last_cover_emit.is_none_or(|last| {
+                    self.frame_index.saturating_sub(last) >= self.frames(COVER_COOLDOWN_SECONDS)
+                });
+                if hold_met && cooldown_ok {
+                    self.last_cover_emit = Some(self.frame_index);
+                    self.dark_frames = 0;
+                    return Some(GestureDetection {
+                        label: "cover_lens",
+                        event: "cover_lens",
+                        bbox: [0.0, 0.0, 1.0, 1.0],
+                        confidence: COVER_CONFIDENCE,
+                    });
+                }
+                return None;
+            }
+            self.dark_frames = 0;
+        }
+
         let previous = match &self.prev_grid {
             Some(previous) => previous.clone(),
             None => {
@@ -84,6 +160,7 @@ impl WaveDetector {
 
         if grid.len() != previous.len() {
             self.samples.clear();
+            self.swipe_samples.clear();
             return None;
         }
 
@@ -117,22 +194,40 @@ impl WaveDetector {
                     self.samples.clear();
                 }
             }
+            if let Some(last) = self.swipe_samples.back() {
+                if self.frame_index.saturating_sub(last.frame) > self.frames(GAP_SECONDS) {
+                    self.swipe_samples.clear();
+                }
+            }
+            let _ = self.is_armed_now();
             return None;
         }
         if fraction > MAX_MOTION_FRACTION {
             // Camera shake or lighting change: not a hand gesture.
             self.samples.clear();
+            self.swipe_samples.clear();
             return None;
         }
 
         let cx = sum_x / motion_cells as f32;
         let cy = sum_y / motion_cells as f32;
-        self.samples.push_back(Sample {
+        let sample = Sample {
             frame: self.frame_index,
             x: cx,
             y: cy,
             motion_fraction: fraction,
-        });
+        };
+
+        if self.is_armed_now() {
+            if let Some(swipe) = self.check_armed_swipe(&sample, min_x, max_x, min_y, max_y) {
+                self.disarm();
+                self.samples.clear();
+                self.last_emit = Some(self.frame_index);
+                return Some(swipe);
+            }
+        }
+
+        self.samples.push_back(sample);
         let window = self.frames(WINDOW_SECONDS);
         while let Some(front) = self.samples.front() {
             if self.frame_index.saturating_sub(front.frame) > window {
@@ -200,6 +295,10 @@ impl WaveDetector {
             (0.48 + 0.28 * area_score + 0.03 * (reversals.min(6) as f32) + 0.25 * span_x.min(0.4))
                 .clamp(0.50, 0.95);
         self.last_emit = Some(self.frame_index);
+        let arm_start = self.frame_index + self.frames(ARM_DELAY_SECONDS);
+        self.armed_from = Some(arm_start);
+        self.armed_until = Some(arm_start + self.frames(ARM_WINDOW_SECONDS));
+        self.swipe_samples.clear();
         self.samples.clear();
         Some(GestureDetection {
             label: "wave",
@@ -208,6 +307,130 @@ impl WaveDetector {
             confidence,
         })
     }
+
+    fn check_armed_swipe(
+        &mut self,
+        sample: &Sample,
+        min_x: usize,
+        max_x: usize,
+        min_y: usize,
+        max_y: usize,
+    ) -> Option<GestureDetection> {
+        let swipe_window = self.frames(SWIPE_WINDOW_SECONDS);
+        while let Some(front) = self.swipe_samples.front() {
+            if self.frame_index.saturating_sub(front.frame) > swipe_window {
+                self.swipe_samples.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        if let Some(prev) = self.swipe_samples.back().cloned() {
+            let new_dx = sample.x - prev.x;
+            if new_dx.abs() >= SWIPE_STEP_EPSILON {
+                let existing_dx = self
+                    .swipe_samples
+                    .front()
+                    .map(|first| prev.x - first.x)
+                    .unwrap_or(0.0);
+                if existing_dx.abs() >= SWIPE_STEP_EPSILON
+                    && existing_dx.signum() != new_dx.signum()
+                {
+                    // Direction reversed: restart monotonic run from the turning point.
+                    self.swipe_samples.clear();
+                    self.swipe_samples.push_back(prev);
+                }
+            }
+        }
+        self.swipe_samples.push_back(sample.clone());
+
+        if self.swipe_samples.len() < SWIPE_MIN_SAMPLES {
+            return None;
+        }
+
+        let (min_cx, max_cx, min_cy, max_cy) = self.swipe_samples.iter().fold(
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+            |(min_x, max_x, min_y, max_y), s| {
+                (
+                    min_x.min(s.x),
+                    max_x.max(s.x),
+                    min_y.min(s.y),
+                    max_y.max(s.y),
+                )
+            },
+        );
+        let span_x = max_cx - min_cx;
+        let span_y = max_cy - min_cy;
+        if span_x < SWIPE_MIN_SPAN_X || span_x <= span_y * SWIPE_ASPECT_RATIO {
+            return None;
+        }
+
+        let mut last_sign = 0i8;
+        for pair in self
+            .swipe_samples
+            .iter()
+            .zip(self.swipe_samples.iter().skip(1))
+        {
+            let dx = pair.1.x - pair.0.x;
+            if dx.abs() < SWIPE_STEP_EPSILON {
+                continue;
+            }
+            let sign = if dx > 0.0 { 1 } else { -1 };
+            if last_sign != 0 && sign != last_sign {
+                return None;
+            }
+            last_sign = sign;
+        }
+        if last_sign == 0 {
+            return None;
+        }
+
+        let net_dx = self.swipe_samples.back()?.x - self.swipe_samples.front()?.x;
+        if net_dx.abs() < SWIPE_MIN_SPAN_X {
+            return None;
+        }
+
+        let (label, event) = if net_dx < 0.0 {
+            ("swipe_left", "swipe_left")
+        } else {
+            ("swipe_right", "swipe_right")
+        };
+        let avg_motion_fraction = self
+            .swipe_samples
+            .iter()
+            .map(|s| s.motion_fraction)
+            .sum::<f32>()
+            / self.swipe_samples.len() as f32;
+        let bbox = expanded_bbox(min_x, max_x, min_y, max_y);
+        let bbox_area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]);
+        let area_score = ((avg_motion_fraction / 0.08).min(1.0) * 0.6
+            + (bbox_area / 0.18).min(1.0) * 0.4)
+            .clamp(0.0, 1.0);
+        let confidence = (0.64 + 0.20 * area_score + 0.25 * span_x.min(0.45)).clamp(0.70, 0.92);
+        Some(GestureDetection {
+            label,
+            event,
+            bbox,
+            confidence,
+        })
+    }
+}
+
+fn grid_luma_stats(grid: &[u8]) -> (f32, f32) {
+    if grid.is_empty() {
+        return (0.0, 0.0);
+    }
+    let count = grid.len() as f32;
+    let mean = grid.iter().map(|&v| v as f32).sum::<f32>() / count;
+    let variance = grid
+        .iter()
+        .map(|&v| {
+            let diff = v as f32 - mean;
+            diff * diff
+        })
+        .sum::<f32>()
+        / count;
+    (mean, variance)
 }
 
 fn expanded_bbox(min_x: usize, max_x: usize, min_y: usize, max_y: usize) -> [f32; 4] {
@@ -424,6 +647,151 @@ mod tests {
                     .update(&frame_with_sized_block(index as u64 + 1, cx, cy, 32, 32))
                     .is_none(),
                 "vertical-dominant motion should not be classified as a wave"
+            );
+        }
+    }
+
+    fn arm_with_wave(detector: &mut WaveDetector, seq: &mut u64) {
+        let mut armed = false;
+        for step in 0..24u32 {
+            *seq += 1;
+            let t = step as f32 / 8.0;
+            let cx = 0.5 + 0.22 * (2.0 * std::f32::consts::PI * 2.0 * t).sin();
+            if let Some(hit) = detector.update(&frame_with_block(*seq, cx, 0.45)) {
+                assert_eq!(hit.label, "wave");
+                armed = true;
+                break;
+            }
+        }
+        assert!(armed, "expected wave to arm the detector");
+        // Settle past ARM_DELAY_SECONDS (0.6s = 5 frames at 8fps).
+        for _ in 0..6 {
+            *seq += 1;
+            assert!(detector.update(&frame_solid(*seq, 40)).is_none());
+        }
+    }
+
+    #[test]
+    fn cover_lens_triggers_on_sustained_dark_flat_frames_and_respects_cooldown() {
+        let mut detector = WaveDetector::new(8.0);
+        let mut hits = Vec::new();
+        // Normal room (luma=80) must never trigger cover_lens.
+        for seq in 1..=16u64 {
+            assert!(detector.update(&frame_solid(seq, 80)).is_none());
+        }
+        // Dark flat lens cover (luma=6) held for 2.0s (16 frames at 8fps):
+        // triggers once around 0.8s (~6-7 frames), then cooldown (3.0s) suppresses repeat.
+        for seq in 17..=32u64 {
+            if let Some(hit) = detector.update(&frame_solid(seq, 6)) {
+                hits.push(hit);
+            }
+        }
+        assert_eq!(hits.len(), 1, "expected exactly one cover_lens hit");
+        assert_eq!(hits[0].label, "cover_lens");
+        assert_eq!(hits[0].event, "cover_lens");
+        assert!((hits[0].confidence - 0.90).abs() < 1e-6);
+        assert_eq!(hits[0].bbox, [0.0, 0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn cover_lens_does_not_trigger_in_normal_room_or_brief_dark_flash() {
+        let mut detector = WaveDetector::new(8.0);
+        // Textured room with a bright block on dark background (high variance): no cover_lens.
+        for seq in 1..=20u64 {
+            assert!(detector.update(&frame_with_block(seq, 0.5, 0.5)).is_none());
+        }
+        // Brief 3-frame (~0.375s) dark flash followed by normal lighting: below 0.8s hold.
+        for seq in 21..=23u64 {
+            assert!(detector.update(&frame_solid(seq, 5)).is_none());
+        }
+        for seq in 24..=32u64 {
+            assert!(detector.update(&frame_solid(seq, 90)).is_none());
+        }
+    }
+
+    #[test]
+    fn swipe_never_triggers_without_prior_wave() {
+        let mut detector = WaveDetector::new(8.0);
+        let mut seq = 0u64;
+        // Sweep left -> right and right -> left without waving first.
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.15 + 0.70 * (step as f32 / 7.0);
+            assert!(
+                detector.update(&frame_with_block(seq, cx, 0.5)).is_none(),
+                "unarmed swipe_right must be ignored"
+            );
+        }
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.85 - 0.70 * (step as f32 / 7.0);
+            assert!(
+                detector.update(&frame_with_block(seq, cx, 0.5)).is_none(),
+                "unarmed swipe_left must be ignored"
+            );
+        }
+    }
+
+    #[test]
+    fn wave_arms_swipe_right_and_disarms_immediately() {
+        let mut detector = WaveDetector::new(8.0);
+        let mut seq = 0u64;
+        arm_with_wave(&mut detector, &mut seq);
+
+        let mut swipes = Vec::new();
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.15 + 0.65 * (step as f32 / 7.0);
+            if let Some(hit) = detector.update(&frame_with_block(seq, cx, 0.5)) {
+                swipes.push(hit);
+            }
+        }
+        assert_eq!(swipes.len(), 1, "expected one swipe_right: {swipes:?}");
+        assert_eq!(swipes[0].label, "swipe_right");
+        assert_eq!(swipes[0].event, "swipe_right");
+        assert!(swipes[0].confidence >= 0.70);
+
+        // Immediately disarmed: a second sweep without a new wave must be ignored.
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.85 - 0.65 * (step as f32 / 7.0);
+            assert!(
+                detector.update(&frame_with_block(seq, cx, 0.5)).is_none(),
+                "second sweep after disarm must not trigger"
+            );
+        }
+    }
+
+    #[test]
+    fn wave_arms_swipe_left_and_window_expires_after_arm_duration() {
+        let mut detector = WaveDetector::new(8.0);
+        let mut seq = 0u64;
+        arm_with_wave(&mut detector, &mut seq);
+
+        let mut swipes = Vec::new();
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.85 - 0.65 * (step as f32 / 7.0);
+            if let Some(hit) = detector.update(&frame_with_block(seq, cx, 0.5)) {
+                swipes.push(hit);
+            }
+        }
+        assert_eq!(swipes.len(), 1, "expected one swipe_left: {swipes:?}");
+        assert_eq!(swipes[0].label, "swipe_left");
+        assert_eq!(swipes[0].event, "swipe_left");
+
+        // Arm again, then wait past ARM_WINDOW_SECONDS (5s = 40 frames at 8fps).
+        arm_with_wave(&mut detector, &mut seq);
+        for _ in 0..45 {
+            seq += 1;
+            assert!(detector.update(&frame_solid(seq, 40)).is_none());
+        }
+        for step in 0..8u32 {
+            seq += 1;
+            let cx = 0.15 + 0.65 * (step as f32 / 7.0);
+            assert!(
+                detector.update(&frame_with_block(seq, cx, 0.5)).is_none(),
+                "expired arm window must not emit swipe"
             );
         }
     }
