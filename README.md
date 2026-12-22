@@ -14,6 +14,12 @@
   <img src="https://img.shields.io/badge/Ed25519-signed-blueviolet" alt="Ed25519 signed atoms">
   <img src="https://img.shields.io/badge/no%20pixels-sent-informational" alt="No pixels sent">
   <img src="https://img.shields.io/badge/no%20LLMs-required-brightgreen" alt="No LLMs required">
+  <img src="https://img.shields.io/badge/runtime-single%20binary%20%2B%20ffmpeg-blue" alt="Single binary + ffmpeg">
+  <img src="https://img.shields.io/badge/no%20Docker-yes-brightgreen" alt="No Docker">
+  <img src="https://img.shields.io/badge/no%20Python%20runtime-yes-brightgreen" alt="No Python runtime">
+  <img src="https://img.shields.io/badge/proof%20chain-built--in%20SHA--256-blueviolet" alt="Built-in proof chain SHA-256">
+  <img src="https://img.shields.io/badge/agent--ready-CLI%20%2B%20skill%20%2B%20MCP-purple" alt="Agent-ready: CLI + skill + MCP">
+  <img src="https://img.shields.io/badge/zero--config-camera%20auto--detect-brightgreen" alt="Zero-config, camera auto-detect">
 </p>
 
 <p align="center">
@@ -23,6 +29,21 @@
 Camera → signed typed atoms → agent. A simple vertical slice for a laptop or desktop PC: `ffmpeg` reads frames from a camera, RTSP stream, or video file; a detector (YOLOv8n ONNX or a model-free motion fallback) finds objects; a tracker keeps track IDs stable; every detection becomes a JFP atom signed with Ed25519, gated by confidence, logged to a SHA-256 proof chain, and served to a local agent over a Unix socket.
 
 The agent never receives pixels. It receives atoms: what, where, when, from which camera, with what confidence, and a pointer to the frame hash.
+
+## Why one process instead of a stack
+
+Instead of wiring separate containers, message brokers, Python services, and a database, `jfp-sensor` runs the whole pipeline in a single Rust binary (with `ffmpeg` spawned as a child process for capture):
+
+`camera (/dev/video* / RTSP / file) → detector (YOLOv8n ONNX or motion) → IoU tracker → JfpBox confidence gate → Ed25519 signature → SHA-256 proof chain (fsync) → Unix socket → agent`
+
+The same `jfp-sensor` binary also ships the agent-facing CLI (`latest`, `sense`, `watch`), the skill installer (`setup` → `jfp-sensor-sense`), and the read-only MCP stdio server (`jfp-sensor mcp`). One binary on disk, no Docker, no Python runtime, and no configuration file required to start (`/dev/video*` is auto-detected).
+
+Current boundaries (explicitly):
+
+- **One camera per process** — multi-camera aggregation is not built yet.
+- **No ElderCare today** — fall, immobility, and heartbeat alarms are planned, not implemented.
+- **Confidence is the raw detector score** — it is not a calibrated probability.
+- **Frames are not saved** — only `frame_sha256` is recorded in the atom and proof chain; raw pixels are discarded after processing.
 
 ## What is in the box
 
