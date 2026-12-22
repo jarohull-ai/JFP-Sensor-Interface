@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/self--hosted-yes-brightgreen" alt="Self-hosted">
   <img src="https://img.shields.io/badge/Ed25519-signed-blueviolet" alt="Ed25519 signed atoms">
   <img src="https://img.shields.io/badge/no%20pixels-sent-informational" alt="No pixels sent">
+  <img src="https://img.shields.io/badge/no%20LLMs-required-brightgreen" alt="No LLMs required">
 </p>
 
 <p align="center">
