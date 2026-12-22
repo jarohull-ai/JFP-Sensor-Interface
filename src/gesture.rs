@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 const GRID_W: usize = 32;
 const GRID_H: usize = 18;
 const DIFF_THRESHOLD: i16 = 22;
+const MIN_MOTION_CELLS: usize = 6;
 const MAX_MOTION_FRACTION: f32 = 0.40;
 const MIN_WAVE_SPAN: f32 = 0.12;
 const MIN_REVERSALS: usize = 3;
@@ -41,6 +42,7 @@ struct Sample {
     frame: u64,
     x: f32,
     y: f32,
+    motion_fraction: f32,
 }
 
 pub struct WaveDetector {
@@ -109,7 +111,7 @@ impl WaveDetector {
         }
 
         let fraction = motion_cells as f32 / total_cells;
-        if motion_cells == 0 {
+        if motion_cells < MIN_MOTION_CELLS {
             if let Some(last) = self.samples.back() {
                 if self.frame_index.saturating_sub(last.frame) > self.frames(GAP_SECONDS) {
                     self.samples.clear();
@@ -129,6 +131,7 @@ impl WaveDetector {
             frame: self.frame_index,
             x: cx,
             y: cy,
+            motion_fraction: fraction,
         });
         let window = self.frames(WINDOW_SECONDS);
         while let Some(front) = self.samples.front() {
@@ -182,8 +185,20 @@ impl WaveDetector {
             return None;
         }
 
-        let confidence = (0.72 + 0.05 * reversals as f32 + 0.4 * span_x).min(0.95);
+        let avg_motion_fraction = self
+            .samples
+            .iter()
+            .map(|sample| sample.motion_fraction)
+            .sum::<f32>()
+            / self.samples.len() as f32;
         let bbox = expanded_bbox(min_x, max_x, min_y, max_y);
+        let bbox_area = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]);
+        let area_score = ((avg_motion_fraction / 0.08).min(1.0) * 0.6
+            + (bbox_area / 0.18).min(1.0) * 0.4)
+            .clamp(0.0, 1.0);
+        let confidence =
+            (0.48 + 0.28 * area_score + 0.03 * (reversals.min(6) as f32) + 0.25 * span_x.min(0.4))
+                .clamp(0.50, 0.95);
         self.last_emit = Some(self.frame_index);
         self.samples.clear();
         Some(GestureDetection {
@@ -257,10 +272,9 @@ mod tests {
     use super::*;
     use chrono::Utc;
 
-    fn frame_with_block(seq: u64, cx: f32, cy: f32) -> Frame {
+    fn frame_with_sized_block(seq: u64, cx: f32, cy: f32, block_w: usize, block_h: usize) -> Frame {
         let (width, height) = (160usize, 90usize);
         let mut rgb = vec![40u8; width * height * 3];
-        let (block_w, block_h) = (24usize, 24usize);
         let x0 = ((cx * width as f32) as isize - block_w as isize / 2).max(0) as usize;
         let y0 = ((cy * height as f32) as isize - block_h as isize / 2).max(0) as usize;
         let x0 = x0.min(width - block_w);
@@ -280,6 +294,10 @@ mod tests {
             seq,
             capture_ts: Utc::now(),
         }
+    }
+
+    fn frame_with_block(seq: u64, cx: f32, cy: f32) -> Frame {
+        frame_with_sized_block(seq, cx, cy, 24, 24)
     }
 
     fn frame_solid(seq: u64, value: u8) -> Frame {
@@ -337,5 +355,58 @@ mod tests {
             let value = if index % 2 == 0 { 40 } else { 230 };
             assert!(detector.update(&frame_solid(index + 1, value)).is_none());
         }
+    }
+
+    #[test]
+    fn tiny_micro_motion_is_rejected() {
+        // A 5x5 pixel block lights up only ~1-2 grid cells per move (< MIN_MOTION_CELLS),
+        // simulating keyboard finger motion or sensor noise.
+        let mut detector = WaveDetector::new(8.0);
+        for index in 0..33u32 {
+            let t = index as f32 / 8.0;
+            let cx = 0.5 + 0.22 * (2.0 * std::f32::consts::PI * 2.0 * t).sin();
+            assert!(
+                detector
+                    .update(&frame_with_sized_block(index as u64 + 1, cx, 0.75, 5, 5))
+                    .is_none(),
+                "micro-motion below MIN_MOTION_CELLS should not emit a wave"
+            );
+        }
+    }
+
+    #[test]
+    fn confidence_scales_with_motion_area() {
+        let run_for_size = |w: usize, h: usize| -> GestureDetection {
+            let mut detector = WaveDetector::new(8.0);
+            for index in 0..33u32 {
+                let t = index as f32 / 8.0;
+                let cx = 0.5 + 0.20 * (2.0 * std::f32::consts::PI * 2.0 * t).sin();
+                if let Some(hit) =
+                    detector.update(&frame_with_sized_block(index as u64 + 1, cx, 0.5, w, h))
+                {
+                    return hit;
+                }
+            }
+            panic!("expected wave detection for block {w}x{h}");
+        };
+
+        let small = run_for_size(12, 12);
+        let large = run_for_size(40, 40);
+        assert!(
+            large.confidence > small.confidence,
+            "expected larger motion area ({:.3}) to score higher than smaller ({:.3})",
+            large.confidence,
+            small.confidence
+        );
+        assert!(
+            small.confidence < 0.85,
+            "small motion should not saturate near 0.95 (got {:.3})",
+            small.confidence
+        );
+        assert!(
+            large.confidence >= 0.80,
+            "large hand-sized wave should score high (got {:.3})",
+            large.confidence
+        );
     }
 }

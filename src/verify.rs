@@ -255,4 +255,62 @@ mod tests {
         let err = verify_proof_log(&log_path, DEFAULT_SEED_HASH, None).unwrap_err();
         assert!(err.contains("is empty"), "err: {err}");
     }
+
+    #[test]
+    fn verifies_yolo_f32_floats_without_ulp_drift() {
+        use crate::{AtomPayload, VisionPayload};
+
+        // Real YOLOv8n f32 outputs whose f64 JSON representation (e.g.
+        // 0.9872716069221497) drifts by 1 ULP under serde_json::from_str
+        // unless serde_json's `float_roundtrip` feature is enabled.
+        let yolo_samples: &[([f32; 4], f32)] = &[
+            ([0.25709552, 0.27269083, 0.8628751, 0.9853195], 0.8143058),
+            ([0.25000447, 0.2711021, 0.8664721, 0.98727363], 0.8805762),
+            ([0.25301903, 0.27694792, 0.86707574, 0.9872716], 0.8862113),
+            ([0.2501729, 0.27839524, 0.86538374, 0.98856676], 0.89003515),
+        ];
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("yolo-proof.jsonl");
+        let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
+        let mut chain = ProofChain::open(&log_path, DEFAULT_SEED_HASH).expect("chain");
+
+        for (index, &(bbox, score)) in yolo_samples.iter().enumerate() {
+            let mut atom = Atom::from_payload(
+                Utc::now(),
+                AtomPayload::Vision(VisionPayload {
+                    camera_id: "cam-01".to_string(),
+                    frame_id: format!("cam-01:f-{:06}", index + 1),
+                    frame_sha256: format!("{:064x}", index + 1),
+                    track_id: 1,
+                    event: if index == 0 {
+                        "appear".to_string()
+                    } else {
+                        "track_update".to_string()
+                    },
+                    label: "person".to_string(),
+                    bbox,
+                    raw_score: score,
+                    detector_model: "yolov8n@sha256:test".to_string(),
+                }),
+                AtomMetadata {
+                    confidence: score,
+                    source_id: "camera:cam-01".to_string(),
+                    noise: 0.0,
+                },
+                AtomAuth {
+                    signature: String::new(),
+                    key_id: String::new(),
+                },
+            )
+            .expect("vision atom");
+            key.sign_atom(&mut atom).expect("sign");
+            chain.append_atom(&atom).expect("append");
+        }
+
+        let report = verify_proof_log(&log_path, DEFAULT_SEED_HASH, Some(&key.public_key_hex()))
+            .expect("YOLO f32 proof log must verify without float ULP drift");
+        assert_eq!(report.entries, yolo_samples.len() as u64);
+        assert_eq!(report.last_counter, (yolo_samples.len() - 1) as u64);
+    }
 }
