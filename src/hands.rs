@@ -24,9 +24,9 @@ pub const HANDS_MODEL_ID: &str = "mediapipe-hands@v1";
 
 const PALM_INPUT_SIZE: usize = 192;
 const HAND_INPUT_SIZE: usize = 224;
-const PALM_SCORE_THRESHOLD: f32 = 0.50;
+const PALM_SCORE_THRESHOLD: f32 = 0.38;
 const PALM_NMS_THRESHOLD: f32 = 0.30;
-const HAND_CONF_THRESHOLD: f32 = 0.55;
+const HAND_CONF_THRESHOLD: f32 = 0.60;
 
 const STATIC_HOLD_SECONDS: f32 = 0.40;
 const FINGER_GUN_HOLD_SECONDS: f32 = 0.50;
@@ -324,7 +324,7 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
     if index_ext && middle_curled && ring_curled && pinky_curled {
         let thumb_ext = thumb_extended(lm, palm_size);
         let thumb_dy = lm[4][1] - lm[2][1]; // negative = up, ~0 = sideways
-        if thumb_ext && thumb_dy <= palm_size * 0.25 && dist2d(lm[4], lm[8]) > palm_size * 0.55 {
+        if thumb_ext && thumb_dy <= palm_size * 0.35 && dist2d(lm[4], lm[8]) > palm_size * 0.50 {
             return Some("finger_gun");
         }
         let idx_dy = lm[5][1] - lm[8][1]; // positive when tip is above MCP
@@ -407,11 +407,11 @@ fn thumb_extended(lm: &[Landmark; 21], palm_size: f32) -> bool {
     let tip_to_index_mcp = dist2d(lm[4], lm[5]);
     let tip_to_mid_mcp = dist2d(lm[4], lm[9]);
     let ip_to_mid_mcp = dist2d(lm[3], lm[9]);
-    let tip_to_pinky = dist2d(lm[4], lm[17]);
-    let mcp_to_pinky = dist2d(lm[2], lm[17]);
-    tip_to_index_mcp > palm_size * 0.42
+    let tip_to_mcp = dist2d(lm[4], lm[2]);
+    let ip_to_mcp = dist2d(lm[3], lm[2]);
+    tip_to_index_mcp > palm_size * 0.48
         && tip_to_mid_mcp > ip_to_mid_mcp * 1.04
-        && tip_to_pinky > mcp_to_pinky * 1.02
+        && tip_to_mcp > ip_to_mcp * 1.15
 }
 
 fn palm_center(lm: &[Landmark; 21]) -> [f32; 2] {
