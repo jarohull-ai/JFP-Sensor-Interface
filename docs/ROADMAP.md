@@ -19,10 +19,10 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 | Status | Task | Finding | Acceptance (must be testable) | Likely files |
 |---|---|---|---|---|
-| [ ] | **T0.1** `--trusted-key` / trust config for `latest`, `sense`, `watch` | SEC-01 | Client configured with key K rejects atoms signed by any other key; test covers forged-key rejection; docs updated | `src/signing.rs`, `src/client.rs`, `src/daemon.rs`, `src/main.rs` |
+| [x] | **T0.1** `--key-id` / key pinning for `latest`, `sense`, `watch`, `mcp` | SEC-01 | done 2026-12-22 (`7dde1c1`): `--key-id` wired across `signing`, `client`, `daemon`, `mcp`, and CLI; `atom_id` verified against canonical bytes; tests cover matching/mismatched/tampered keys | `src/signing.rs`, `src/client.rs`, `src/daemon.rs`, `src/mcp.rs`, `src/main.rs` |
 | [ ] | **T0.2** `jfp-sensor verify <log>` — recompute chain, check `counter`/`prev_hash`, verify atom signatures | SEC-02 | Detects edited line, removed middle line, broken counter, bad signature; non-zero exit; tests | `src/lib.rs` or new `src/verify.rs`, `src/main.rs` |
 | [ ] | **T0.3** Signed tip/checkpoint for proof chain | SEC-02 | Truncated suffix is detected when a checkpoint exists; format documented; tests | `src/lib.rs`, `src/signing.rs` |
-| [ ] | **T0.4** Fail-closed `ProofChain::new` on corrupt/unparseable tail | SEC-03 | Corrupt tail → error, no append; valid log resumes; test | `src/lib.rs` |
+| [x] | **T0.4** Fail-closed `ProofChain::open` on corrupt/unparseable tail | SEC-03 | done 2026-12-22 (`7dde1c1`): `ProofChain::open` used by `pipeline::run` fails closed on truncated/corrupt tail; valid log resumes; unit test added | `src/lib.rs`, `src/pipeline.rs` |
 | [ ] | **T0.5** Gate verifies signatures or is renamed/split (`JfpBox` vs `VerifiedGate`) | SEC-04 | `UniversalBridge` with forged signature is rejected; tests updated | `src/lib.rs`, `src/signing.rs`, `src/pipeline.rs` |
 | [ ] | **T0.6** `REQUIRE_E2E=1` hard-fails when model/clip/ffmpeg missing; CI job sets it | OPS-07 | Local default stays convenient; CI fails if e2e skipped | `tests/e2e.rs`, `src/detector.rs`, `tests/*`, `.github/workflows/` |
 | [ ] | **T0.7** Update or archive stale reports | DOC-01 | `reports/*` no longer contradict current code | `reports/executive_summary.md`, `reports/initialization.md` |
@@ -46,8 +46,8 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T1.6** Source PTS timestamps (carry media time + receive time) | COR-01 | File playback atoms carry monotonically increasing media timestamps; tests | `src/capture.rs`, `src/lib.rs` |
 | [~] | **T1.7** Numeric camera detection; prefer capture-capable V4L2 nodes | COR-02 | Numeric sort + unit test done 2026-12-22 (`/dev/video2` before `/dev/video10`); V4L2 capture-capability preference and `--camera-index` remain; docs note how to choose explicitly | `src/capture.rs` |
 | [ ] | **T1.8** Confidence calibration / per-class thresholds; noise field honest or removed | COR-03, COR-04 | Calibration note; thresholds configurable; no hardcoded mismatch | `src/detector.rs`, `src/pipeline.rs`, docs |
-| [ ] | **T1.9** Bounded `watch` queues + subscriber disconnect policy | OPS-01 | Non-reading subscriber cannot grow sensor memory; test | `src/daemon.rs` |
-| [ ] | **T1.10** Connection cap + idle timeouts on socket | OPS-02 | Excess connections rejected; test | `src/daemon.rs` |
+| [x] | **T1.9** Bounded `watch` queues + subscriber disconnect policy | OPS-01 | done 2026-12-22 (`7dde1c1`): `sync_channel(256)` + `try_send` disconnects lagging subscribers instead of growing memory | `src/daemon.rs` |
+| [x] | **T1.10** Connection cap + idle timeouts on socket | OPS-02 | done 2026-12-22 (`7dde1c1`): `MAX_CONNECTIONS=64`, `MAX_REQUEST_BYTES=64 KiB`, 5s I/O timeouts; oversized request test added | `src/daemon.rs` |
 | [x] | **T1.11** SIGTERM/SIGINT graceful shutdown (remove socket, kill ffmpeg) | OPS-05 | done 2026-12-22: signal handler sets stop flag; loop exits, `AgentHub`/`Capture` drop remove socket and kill ffmpeg; `start`/`stop` kills the process group and stale children; manual check: clean exit, no orphan ffmpeg, socket removed | `src/main.rs`, `src/pipeline.rs`, `src/daemon.rs`, `src/capture.rs` |
 | [ ] | **T1.12** Move socket default to `$XDG_RUNTIME_DIR`; consider peer creds | SEC-06 | New default path; mode 0600; docs; test | `src/daemon.rs`, `src/main.rs`, README, SKILL.md |
 | [ ] | **T1.13** RTSP credential handling: warn/redact; avoid argv exposure where feasible | SEC-05 | Password absent from `ps` or documented mitigation; redaction test | `src/capture.rs` |
@@ -84,7 +84,7 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 | Status | Task | Finding | Acceptance | Likely files |
 |---|---|---|---|---|
-| [ ] | **T3.1** Audio pipeline → `SonicPayload` atoms | APP-05 | Generated tone yields correct dominant frequency atom; e2e | new `src/audio.rs`, `src/pipeline.rs` |
+| [ ] | **T3.1** Audio pipeline → `SonicPayload` atoms (3 RAM-only switches: `events`, `wake-word`, `gated-stt`; see notes below) | APP-05 | Generated tone yields correct dominant frequency atom; RAM-only PCM (no disk recording); e2e | new `src/audio.rs`, `src/pipeline.rs` |
 | [ ] | **T3.2** Sensor fusion adapter(s) (file, MQTT, HTTP, PIR/door) | APP-06 | Non-camera source produces signed atoms through hub; docs | adapters, `src/lib.rs` |
 | [ ] | **T3.3** Replay from verified proof log | APP-09 | Replay reproduces atoms in order; tampered log rejected | new code in `src/main.rs`/`src/lib.rs` |
 | [ ] | **T3.4** Integration examples/recipes (presence, zone alert, occupancy, robot obstacle) | APP-10 | `examples/` with runnable consumer scripts + docs | `examples/`, README |
@@ -94,6 +94,10 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 ## Backlog notes
 
+- **Future audio sensing switches (T3.1 — design only, not scheduled yet):** follows the exact same "no raw media to agent / no disk recording" contract as vision (`ffmpeg` PCM chunks in RAM, immediately overwritten/zeroed):
+  1. **Switch 1 — Ambient events + VAD (`--audio events`, default when audio is enabled):** local DSP (RMS, dominant frequency, spectral centroid) + lightweight ONNX models (Silero VAD ~2 MB, YAMNet ~15 MB) emitting signed `SonicPayload` atoms (`knock`, `doorbell`, `alarm_tone`, `clap`, `glass_break`, `speech_start`/`speech_end`). Zero speech transcription.
+  2. **Switch 2 — Wake-word / fixed commands (`--audio wake-word`):** local ONNX wake-word detector (e.g. openWakeWord ~2–5 MB) listening in RAM only for a small fixed set of phrases; all non-matching audio is discarded without processing.
+  3. **Switch 3 — Gated micro-STT (`--audio gated-stt`, opt-in):** local CPU speech-to-text (e.g. Sherpa-ONNX / Whisper.cpp / Vosk) that **never** runs continuously — opened only for a short RAM-only window when triggered by a wake word or a camera `wave` gesture, emits a signed text/intent atom, and immediately zeroes the PCM buffer.
 - **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 and `docs/VISION.md` §7 (snapshots opt-in, ElderCare breathing modality, alarm channels, regulatory wording, when to productise object-security). License contact and vendor policy are resolved (2026-12-22); near-term target (laptop agent + ElderCare) is resolved.
 - **Non-goals for v0.x:** cloud/network transmission of atoms, face recognition/identity, GPU dependency, GUI. Revisit only on explicit owner request.
 - **Documentation rule:** new findings get a new ID in §5 of the assessment, and a matching task here; do not silently change semantics documented in `ARCHITECTURE.md` or `SECURITY.md`.
