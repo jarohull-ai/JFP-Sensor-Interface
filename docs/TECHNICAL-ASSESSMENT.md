@@ -341,14 +341,36 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Goal:** example recipes: presence → home automation, person in restricted zone → alert, retail occupancy counts, robot obstacle events.
 - **Acceptance:** documented examples under `examples/` with a tiny consumer script per platform.
 
+#### APP-11 — Agent interaction events: attention / gestures (P1, OPEN)
+- **Goal (near-term focus):** human ↔ agent interaction through the laptop/PC camera: user waves → agent notices ("zauważ mnie"); user signals "stop / don't do that" → agent pauses/stops an action. Exposed as signed atoms (e.g. `attention.wave`, `gesture.stop`) via the same hub, documented in the skill/tool layer.
+- **Where:** new gesture/pose model or temporal motion heuristic in `src/detector.rs` (or new detector), event rules in `src/pipeline.rs`, skill/tool docs in `.agents/skills/jfp-sensor-sense/SKILL.md`.
+- **Constraint:** YOLOv8n COCO has no gesture classes; a pose/hand landmark model or documented heuristic is required. False positives must be acceptable for the use case (a wrong "stop" is better than a missed "notice me" only if documented; make sensitivity configurable).
+- **Acceptance:** synthetic/demo clip produces wave and stop gesture atoms with timestamps and confidence; skill documents how an agent subscribes and reacts; tests cover recognition and rejection of non-gesture motion.
+- **See:** [VISION.md](./VISION.md) §2.
+
+#### APP-12 — ElderCare monitoring profile (P1, OPEN — flagship)
+- **Goal:** 24/7 home supervision for an elderly/person at risk: (a) nominal state emits periodic "all ok" heartbeat/confirmation atoms (`status_ok` / `presence_ok`) when the person is present and normally active; (b) anomalies — **fall**, **breathing/respiration abnormal or absent**, **no movement for longer than a threshold** — emit an alarm atom and trigger **notification/escalation** (family, caregiver, institution/emergency) with retries and acknowledgement; (c) missing heartbeat/sensor offline is itself an alarm condition; (d) opt-in snapshot/evidence for verification; (e) consent and "assistive, non-medical, human-in-the-loop" disclaimer.
+- **Where:** depends on T1.1 config/profiles, APP-01 rules, APP-02 state machine, APP-03 snapshots, APP-04 health, OPS-03 reconnect, APP-05/APP-06 (respiration modality), new `src/eldercare.rs` or rules/alarm modules, notification adapters.
+- **Safety requirements:** not a medical device; never sole safety coverage; alarm delivery failure must be loud; false-positive/false-negative behavior documented and tested; manual verification checklist required before relying on it.
+- **Acceptance:** scripted scenario (person present → heartbeat atoms; simulated fall → alarm atom; no motion > threshold → alarm; missing heartbeat → consumer-detectable alarm); escalation adapter with retry + ack tested with a mock endpoint; docs + disclaimer; negative tests for suppressed alarms/unacknowledged delivery.
+- **See:** [VISION.md](./VISION.md) §3, [PROFILES.md](./PROFILES.md).
+
+#### APP-13 — Profile/preset system (`--profile`, config TOML) (P1, OPEN)
+- **Goal:** one engine, documented presets: default `laptop-agent` (simple webcam agent sensor) and switches for `eldercare`, `object-security`, `personal-protection`, `audio`, etc. Settings override CLI flags > profile > defaults; invalid combinations rejected with clear errors.
+- **Where:** new `src/config.rs`, profile definitions, `src/main.rs`, `docs/PROFILES.md`, README quick start.
+- **Acceptance:** fresh user runs default with zero config and gets working camera sensor; selecting a profile enables its documented switches; tests for precedence/validation; profile list and status documented.
+- **See:** [PROFILES.md](./PROFILES.md).
+
 ---
 
 ## 6. Development directions (recommended order)
 
+Product intent and target profiles: [VISION.md](./VISION.md), [PROFILES.md](./PROFILES.md). Near-term focus per owner: laptop/PC camera as agent tool (APP-11) + ElderCare foundations (APP-12), with Phase 0 hardening first because safety-critical alarms cannot rest on unpinned keys or unverifiable logs.
+
 | Phase | Focus | Findings / tasks | Definition of done |
 |---|---|---|---|
 | **0 — Hardening** (days) | Make "certified atom" true | SEC-01, SEC-02, SEC-03, SEC-04, OPS-07, DOC-02, DOC-01 | Pin keys, verify chain, fail-closed resume, gate verifies or is renamed, CI fails when e2e skipped, docs consistent |
-| **1 — Product** (1–2 weeks) | Detection stream → event system | APP-01, APP-02, APP-03, OPS-03, COR-01, COR-02, COR-03, OPS-01, OPS-02, OPS-05 | Zones/rules, state machine, opt-in snapshots, RTSP reconnect, PTS timestamps, bounded queues, structured config (TOML) |
+| **1 — Product** (1–2 weeks) | Laptop agent + ElderCare event system | APP-13, APP-11, APP-01, APP-02, APP-03, APP-12, OPS-03, COR-01, COR-02, COR-03, OPS-01, OPS-02, OPS-05 | Profiles/config TOML, gesture/attention events, zones/rules, state machine, opt-in snapshots, ElderCare heartbeat/alarm/escalation MVP, RTSP reconnect, PTS timestamps, bounded queues |
 | **2 — Scale & quality** | Fleet and custom models | APP-04, APP-07, APP-08, COR-05, COR-06, COR-08, COR-09, OPS-04, OPS-06 | Multi-camera hub, custom ONNX labels, better tracker, versioned schema, metrics/rotation |
 | **3 — Ecosystem** | Platform | APP-05, APP-06, APP-09, APP-10, DOC-05 | Audio, sensor fusion, replay, upstream crates published/CI drift check |
 
@@ -373,5 +395,6 @@ Each task's concrete acceptance criteria live with its finding above; [ROADMAP.m
 
 1. ~~**Commercial license contact details**~~ — **resolved 2026-12-22:** contact is <jarohull@gmail.com> (also GitHub `@jarohull-ai` and `shop.jfp-uk.uk`), set in `COMMERCIAL.md`, `LICENSE`, `NOTICE`, `README.md`, `docs/SECURITY.md`, `AGENTS.md`.
 2. ~~**Vendored crate licenses**~~ — **resolved 2026-12-22:** keep `vendor/` under MIT (upstream `jfp-paradox` is public MIT; existing MIT copies cannot be revoked); sensor application code outside `vendor/` is PolyForm Noncommercial 1.0.0, documented in `COMMERCIAL.md` + `NOTICE`.
-3. **Evidence snapshots** — is storing frame JPEGs acceptable as an opt-in feature, or should the design stay atoms-only forever?
-4. **Tracking target** — is the primary user a laptop/demo agent setup, or a CCTV fleet? This decides whether APP-07 (aggregator) moves ahead of APP-03 (snapshots).
+3. **Evidence snapshots** — is storing frame JPEGs acceptable as an opt-in feature, or should the design stay atoms-only forever? (Recommended: opt-in + TTL, because ElderCare alarm verification needs evidence; see VISION.md §3/§7.)
+4. ~~**Tracking target**~~ — **resolved 2026-12-22:** near-term target is laptop/PC/device webcam as an agent tool + ElderCare monitoring as flagship; broader domains (security, robotics, drones, defense) are documented future profiles — see [VISION.md](./VISION.md) and [PROFILES.md](./PROFILES.md).
+5. **ElderCare specifics** — breathing modality (high-res vision / audio / radar / mattress fusion), alarm channels + escalation contacts, regulatory wording ("assistive, non-medical") — see VISION.md §7.

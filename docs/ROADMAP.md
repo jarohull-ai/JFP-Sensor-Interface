@@ -11,6 +11,8 @@ Working checklist for agents and contributors. Each task maps to a finding ID in
 
 Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
+**Product direction:** see [VISION.md](./VISION.md) and [PROFILES.md](./PROFILES.md). Near-term owner focus: (1) laptop/PC camera as an agent tool with simple setup and human↔agent attention/gesture interaction; (2) ElderCare 24/7 monitoring (heartbeat "all ok", fall / breathing / immobility alarms, escalation) as the flagship. Broader domains (object security, personal protection, robotics, drones, defense) are future profiles — document switches, don't build yet.
+
 ---
 
 ## Phase 0 — Hardening (make "certified atom" true)
@@ -50,6 +52,11 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T1.12** Move socket default to `$XDG_RUNTIME_DIR`; consider peer creds | SEC-06 | New default path; mode 0600; docs; test | `src/daemon.rs`, `src/main.rs`, README, SKILL.md |
 | [ ] | **T1.13** RTSP credential handling: warn/redact; avoid argv exposure where feasible | SEC-05 | Password absent from `ps` or documented mitigation; redaction test | `src/capture.rs` |
 | [ ] | **T1.14** Proof log mode `0600` | SEC-08 | New file mode is 0600; test | `src/lib.rs` / vendor logger option |
+| [ ] | **T1.15** Agent interaction events: attention/wave ("notice me") and stop gesture ("don't do that") as signed atoms + skill/tool flow | APP-11 | Demo/synthetic clip emits gesture atoms; agent can subscribe and react; skill updated; tests | `src/detector.rs` (pose/gesture detector), `src/pipeline.rs`, `.agents/skills/jfp-sensor-sense/SKILL.md` |
+| [ ] | **T1.16** ElderCare MVP: heartbeat `status_ok` atoms, immobility timer, fall rule, respiration rule (modality per VISION §7), alarm escalation with retry/ack, opt-in snapshot, consent + non-medical disclaimer | APP-12 | Scripted scenarios emit heartbeat / immobility / fall / missing-heartbeat alarm; mock escalation endpoint retry+ack; docs + disclaimer; negative tests | new `src/eldercare.rs`/rules, `src/pipeline.rs`, notification adapter, `docs/profiles/eldercare.md` |
+| [ ] | **T1.17** Profile/preset system (`--profile`, config TOML, precedence + validation) | APP-13 | Zero-config default works; `eldercare`/`object-security` profiles enable documented switches; tests | `src/config.rs`, `src/main.rs`, `docs/PROFILES.md`, README |
+
+**Phase 1 exit criteria:** simple default laptop→agent sensor works out of the box; profiles/config documented and validated; events/state machine/zones/rules; ElderCare MVP alarms proven by tests and not reliant on unpinned keys/unverifiable logs.
 
 ---
 
@@ -85,6 +92,6 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 ## Backlog notes
 
-- **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 (snapshots vs atoms-only, target user laptop vs CCTV fleet). License contact and vendor policy are resolved (2026-12-22).
+- **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 and `docs/VISION.md` §7 (snapshots opt-in, ElderCare breathing modality, alarm channels, regulatory wording, when to productise object-security). License contact and vendor policy are resolved (2026-12-22); near-term target (laptop agent + ElderCare) is resolved.
 - **Non-goals for v0.x:** cloud/network transmission of atoms, face recognition/identity, GPU dependency, GUI. Revisit only on explicit owner request.
 - **Documentation rule:** new findings get a new ID in §5 of the assessment, and a matching task here; do not silently change semantics documented in `ARCHITECTURE.md` or `SECURITY.md`.

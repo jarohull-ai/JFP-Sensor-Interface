@@ -22,6 +22,8 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 ## Documentation
 
 - [`AGENTS.md`](AGENTS.md) — start here: working rules, invariants, verification commands for agents and contributors.
+- [`docs/VISION.md`](docs/VISION.md) — project assumptions: universal sensor by settings, near-term laptop/agent focus, ElderCare flagship, long-term domains.
+- [`docs/PROFILES.md`](docs/PROFILES.md) — planned profiles and switches (laptop-agent default, eldercare, object-security, ...), simple-default requirements.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — modules, data flow, atom schema, proof-chain format, socket protocol.
 - [`docs/TECHNICAL-ASSESSMENT.md`](docs/TECHNICAL-ASSESSMENT.md) — code review findings (`SEC-*`, `OPS-*`, `COR-*`, `DOC-*`, `APP-*`), strengths, gaps, open questions.
 - [`docs/SECURITY.md`](docs/SECURITY.md) — trust model, known gaps, design rules.
