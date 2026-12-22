@@ -20,8 +20,8 @@ rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
-jfp-contract = { package = "jfp-contract", version = "0.1.0", path = "../XcratesX/shared_contract" }
-jfp-paradox-core = { version = "0.2.0", path = "../../src/jfp-paradox/rust-core" }
+jfp-contract = { package = "jfp-contract", version = "0.1.0", path = "vendor/jfp-contract" }
+jfp-paradox-core = { version = "0.2.0", path = "vendor/jfp-paradox-core" }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

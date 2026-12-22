@@ -10,12 +10,14 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 |---|---|
 | `src/lib.rs` | `Atom`, `VisionPayload`, `JfpBox` confidence gate, `UniversalBridge`, `ProofChain` (resumes from the existing log, `fsync`s, stores the full atom) |
 | `src/signing.rs` | Ed25519 sensor key (`sensor.key`, 32-byte seed hex, mode 0600) and `verify_atom_signature` |
-| `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2), `rtsp://`, or a local video file → raw RGB24 frames at a fixed size and FPS |
+| `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2, auto-detected when `--source` is omitted), `rtsp://`, or a local video file → raw RGB24 frames at a fixed size and FPS |
 | `src/detector.rs` | `YoloDetector` (YOLOv8n ONNX, 80 COCO classes, NMS) and `MotionDetector` (frame difference, no model) |
 | `src/tracker.rs` | Greedy IoU tracker with stable `track_id` and `appear` / `track_update` events |
 | `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub |
 | `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
-| `src/main.rs` | CLI: `run`, `latest`, `watch`, `demo` |
+| `src/client.rs` | Signed-atom client: queries the sensor and verifies every Ed25519 signature, rejecting the whole batch on failure |
+| `src/main.rs` | CLI: `run`, `latest`, `watch`, `sense`, `demo` |
+| `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
 ## Quick start
 
@@ -46,12 +48,17 @@ ffmpeg -y -loop 1 -i testdata/bus.jpg -t 4 -r 2 \
 cargo run --release -- run --source /dev/video0 --camera-id cam-01 \
   --fps 2 --min-confidence 0.5
 
+# Same, with no --source: the first /dev/video* device is auto-detected
+cargo run --release -- run --camera-id cam-01 --fps 2 --min-confidence 0.5
+
 # IP camera / CCTV over RTSP
 cargo run --release -- run --source rtsp://user:pass@192.168.1.50/stream1 \
   --camera-id cam-02 --fps 2 --min-confidence 0.5
 ```
 
 `run` keeps working in the foreground: it prints JFP frames to stdout, appends to `jfp-sensor-proof.jsonl`, and serves `/tmp/jfp-sensor.sock`. Put it in the background (systemd unit, `&`, or tmux) when an agent is supposed to query it.
+
+On a fresh clone, `vendor/` makes the crate self-contained; `models/` and `testdata/` are gitignored, so run the download steps above before using the YOLO detector or the e2e test (or pass `--detector motion` to skip the model). The binary name is `jfp-sensor-interface`; the `jfp-sensor` name is only the CLI's display name.
 
 ### Run on a video file (no camera attached)
 
@@ -77,6 +84,9 @@ cargo run --release -- latest --seconds 5 --format text
 
 # Only people, only this camera
 cargo run --release -- latest --seconds 10 --label person --camera cam-01 --format text
+
+# Same verified query via the explicit `sense` command (default output: text)
+cargo run --release -- sense --seconds 10 --label person --camera cam-01
 
 # Stream new atoms as they appear (Ctrl-C to stop)
 cargo run --release -- watch --label person --format text
@@ -125,7 +135,9 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 - `AtomAuth` now carries `key_id`; `auth.signature` is a real Ed25519 signature over the same canonical bytes that `atom_id` hashes. `verify_atom_signature` verifies it and rejects tampered atoms.
 - `ProofChain::new` resumes `prev_hash` and `counter` from the last line of an existing log instead of restarting from the zero seed; `append_atom` includes the full atom and `fsync`s the log.
 - `VisionPayload` was added to `AtomPayload`; existing `Spatial`/`Sonic` variants and the `UniversalBridge` are unchanged.
-- 16 tests total (15 unit + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear.
+- 18 tests total (15 unit + 2 signed-client tests + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear; it skips when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
+- `jfp-sensor-sense` agent skill lives in `.agents/skills/jfp-sensor-sense/SKILL.md`; symlink it into your harness's skills directory (`~/.agents/skills/`, `~/.claude/skills/`, `~/.codex/skills/`, `~/.hermes/skills/`) to make it discoverable on a new machine.
+- `latest`, `sense`, and `watch` all verify each atom's Ed25519 signature before printing; a bad signature fails the `latest`/`sense` query and is dropped by `watch`.
 
 ## Known limits (honest list)
 

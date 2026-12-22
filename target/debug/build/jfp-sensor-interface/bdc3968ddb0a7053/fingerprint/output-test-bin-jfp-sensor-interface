@@ -1,1 +1,0 @@
-{"$message_type":"unused_extern","lint_level":"force-warn","unused_extern_names":["hashbrown","hex","jfp_contract","jfp_paradox_core","rustc_hash","serde","sha2","tempfile"]}
