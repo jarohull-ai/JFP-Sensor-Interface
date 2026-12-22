@@ -9,8 +9,9 @@ JFP-Sensor-Interface turns camera/RTSP/video frames into signed, typed events ("
 ## Current state
 
 - Version `0.2.0`, branch `main`, reviewed at commit `1120b0c` (2026-12-22; v0.1.0 code, identical code to v0.2.0; license transitioned at `c68ffb3`).
-- Tests: `cargo test --all-targets` → 23 passed (20 unit + 2 client_verify + 1 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` is clean (DOC-06 / T0.10).
+- Tests: `cargo test --all-targets` → 28 passed (24 unit + 2 client_verify + 2 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` is clean (DOC-06 / T0.10).
 - This is a working vertical slice, **not production-ready**: open P0 findings (key pinning, chain verifier/anchoring, corrupt-tail reset, gate doesn't verify crypto) are listed in `docs/TECHNICAL-ASSESSMENT.md`.
+- **Working minimal version (2026-12-22):** `setup` → `start` (background; `status`/`stop`) or foreground `jfp-sensor`, bare run auto-detects camera, wave attention emits signed `wave` atoms (`sense`/`watch --label wave`), clean shutdown removes socket and kills ffmpeg. Stop gesture, config profiles, and ElderCare alarms are not implemented yet.
 - **Near-term product focus:** laptop/PC webcam as a simple agent tool (attention/gesture interaction) + **ElderCare** monitoring as flagship (heartbeat "all ok", fall/breathing/immobility alarms with escalation). Default experience must stay simple while the engine is professional; advanced domains are documented profiles (`docs/VISION.md`, `docs/PROFILES.md`).
 - License: dual model — free for non-commercial use under PolyForm Noncommercial 1.0.0 (`LICENSE`), commercial license on request (`COMMERCIAL.md`). Version boundary: `v0.1.0` (≤ `1120b0c`) was MIT for copies obtained before 2026-12-22; `v0.2.0`+ (`c68ffb3` onward) is PolyForm NC — see `LICENSE-HISTORY.md`.
 
@@ -48,11 +49,12 @@ Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e
 | `src/capture.rs` | `ffmpeg` child process, frame reading, `detect_camera` |
 | `src/detector.rs` | `YoloDetector` (ONNX, letterbox, NMS), `MotionDetector` |
 | `src/tracker.rs` | Greedy IoU tracker, `appear`/`track_update` |
-| `src/pipeline.rs` | Wires capture → detect → track → sign → gate → chain → hub |
+| `src/gesture.rs` | Model-free wave/attention heuristic (`wave` atom, `motion-gesture@v1`) |
+| `src/pipeline.rs` | Wires capture → detect → track → sign → gate → chain → hub; gesture branch; stop flag |
 | `src/setup.rs` | First-run bootstrap: data dir, model lookup/download (SHA-256), ffmpeg check, agent skill install |
 | `src/daemon.rs` | Unix socket hub (`latest`/`watch`), filters, server helpers |
 | `src/client.rs` | Verified client query (`query`, `verify`) |
-| `src/main.rs` | CLI (`setup`, `run`, `latest`, `watch`, `sense`, `demo`); bare `jfp-sensor` = `run` |
+| `src/main.rs` | CLI (`setup`, `start`, `stop`, `status`, `run`, `latest`, `watch`, `sense`, `demo`); bare `jfp-sensor` = `run`; signal handlers + background state/log |
 | `vendor/` | Vendored `jfp-contract` (JFP v5.4.0 frames) and `jfp-paradox-core` (`ProofLogger`) — MIT licensed |
 | `tests/` | `client_verify.rs`, `e2e.rs` |
 | `docs/` | Architecture, assessment, security, roadmap (this repo's working memory) |

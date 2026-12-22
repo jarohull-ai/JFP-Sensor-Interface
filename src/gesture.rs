@@ -1,0 +1,341 @@
+// Copyright (c) 2026 Jarosław Kuchta (jarohull@gmail.com). All rights reserved.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// Commercial use requires a separate written commercial license (see COMMERCIAL.md).
+
+//! Lightweight motion heuristic for a human "wave / notice me / stop" gesture.
+//!
+//! No extra ML model is required: consecutive frames are reduced to a small
+//! luminance grid, the centroid of the moving region is tracked, and a wave is
+//! reported when that centroid oscillates left-right several times within a
+//! short window. Whole-frame changes (camera shake, lights switching) and
+//! monotonic movement (walking across the frame) are ignored.
+//!
+//! This is a deliberately small MVP. The resulting `wave` atom is a heuristic
+//! hint for the agent, not a calibrated gesture classifier; see README and
+//! `docs/TECHNICAL-ASSESSMENT.md` (APP-11).
+
+use crate::capture::Frame;
+use std::collections::VecDeque;
+
+const GRID_W: usize = 32;
+const GRID_H: usize = 18;
+const DIFF_THRESHOLD: i16 = 22;
+const MAX_MOTION_FRACTION: f32 = 0.40;
+const MIN_WAVE_SPAN: f32 = 0.12;
+const MIN_REVERSALS: usize = 3;
+const MIN_SAMPLES: usize = 6;
+const WINDOW_SECONDS: f32 = 1.6;
+const GAP_SECONDS: f32 = 0.45;
+const COOLDOWN_SECONDS: f32 = 2.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GestureDetection {
+    pub label: &'static str,
+    pub event: &'static str,
+    pub bbox: [f32; 4],
+    pub confidence: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Sample {
+    frame: u64,
+    x: f32,
+    y: f32,
+}
+
+pub struct WaveDetector {
+    fps: f32,
+    prev_grid: Option<Vec<u8>>,
+    samples: VecDeque<Sample>,
+    frame_index: u64,
+    last_emit: Option<u64>,
+}
+
+impl WaveDetector {
+    pub fn new(fps: f32) -> Self {
+        Self {
+            fps: fps.max(1.0),
+            prev_grid: None,
+            samples: VecDeque::new(),
+            frame_index: 0,
+            last_emit: None,
+        }
+    }
+
+    fn frames(&self, seconds: f32) -> u64 {
+        (self.fps * seconds).round().max(1.0) as u64
+    }
+
+    /// Feed the next frame; returns a `wave` detection when oscillation is
+    /// recognised.
+    pub fn update(&mut self, frame: &Frame) -> Option<GestureDetection> {
+        self.frame_index += 1;
+        let grid = grid_luma(frame);
+        let previous = match &self.prev_grid {
+            Some(previous) => previous.clone(),
+            None => {
+                self.prev_grid = Some(grid);
+                return None;
+            }
+        };
+        self.prev_grid = Some(grid.clone());
+
+        if grid.len() != previous.len() {
+            self.samples.clear();
+            return None;
+        }
+
+        let total_cells = (GRID_W * GRID_H) as f32;
+        let mut motion_cells = 0usize;
+        let mut min_x = GRID_W;
+        let mut max_x = 0usize;
+        let mut min_y = GRID_H;
+        let mut max_y = 0usize;
+        let mut sum_x = 0.0f32;
+        let mut sum_y = 0.0f32;
+        for (index, (current, old)) in grid.iter().zip(previous.iter()).enumerate() {
+            if (*current as i16 - *old as i16).abs() <= DIFF_THRESHOLD {
+                continue;
+            }
+            let gx = index % GRID_W;
+            let gy = index / GRID_W;
+            motion_cells += 1;
+            min_x = min_x.min(gx);
+            max_x = max_x.max(gx);
+            min_y = min_y.min(gy);
+            max_y = max_y.max(gy);
+            sum_x += (gx as f32 + 0.5) / GRID_W as f32;
+            sum_y += (gy as f32 + 0.5) / GRID_H as f32;
+        }
+
+        let fraction = motion_cells as f32 / total_cells;
+        if motion_cells == 0 {
+            if let Some(last) = self.samples.back() {
+                if self.frame_index.saturating_sub(last.frame) > self.frames(GAP_SECONDS) {
+                    self.samples.clear();
+                }
+            }
+            return None;
+        }
+        if fraction > MAX_MOTION_FRACTION {
+            // Camera shake or lighting change: not a hand gesture.
+            self.samples.clear();
+            return None;
+        }
+
+        let cx = sum_x / motion_cells as f32;
+        let cy = sum_y / motion_cells as f32;
+        self.samples.push_back(Sample {
+            frame: self.frame_index,
+            x: cx,
+            y: cy,
+        });
+        let window = self.frames(WINDOW_SECONDS);
+        while let Some(front) = self.samples.front() {
+            if self.frame_index.saturating_sub(front.frame) > window {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        if let Some(last_emit) = self.last_emit {
+            if self.frame_index.saturating_sub(last_emit) < self.frames(COOLDOWN_SECONDS) {
+                return None;
+            }
+        }
+        if self.samples.len() < MIN_SAMPLES {
+            return None;
+        }
+
+        let (min_cx, max_cx, min_cy, max_cy) = self.samples.iter().fold(
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+            |(min_x, max_x, min_y, max_y), sample| {
+                (
+                    min_x.min(sample.x),
+                    max_x.max(sample.x),
+                    min_y.min(sample.y),
+                    max_y.max(sample.y),
+                )
+            },
+        );
+        let span_x = max_cx - min_cx;
+        let span_y = max_cy - min_cy;
+        if span_x < MIN_WAVE_SPAN || span_y > 0.6 {
+            return None;
+        }
+
+        let mut reversals = 0usize;
+        let mut last_sign = 0i8;
+        for pair in self.samples.iter().zip(self.samples.iter().skip(1)) {
+            let dx = pair.1.x - pair.0.x;
+            if dx.abs() < 0.004 {
+                continue;
+            }
+            let sign = if dx > 0.0 { 1 } else { -1 };
+            if last_sign != 0 && sign != last_sign {
+                reversals += 1;
+            }
+            last_sign = sign;
+        }
+        if reversals < MIN_REVERSALS {
+            return None;
+        }
+
+        let confidence = (0.72 + 0.05 * reversals as f32 + 0.4 * span_x).min(0.95);
+        let bbox = expanded_bbox(min_x, max_x, min_y, max_y);
+        self.last_emit = Some(self.frame_index);
+        self.samples.clear();
+        Some(GestureDetection {
+            label: "wave",
+            event: "wave",
+            bbox,
+            confidence,
+        })
+    }
+}
+
+fn expanded_bbox(min_x: usize, max_x: usize, min_y: usize, max_y: usize) -> [f32; 4] {
+    let mut x1 = min_x as f32 / GRID_W as f32;
+    let mut y1 = min_y as f32 / GRID_H as f32;
+    let mut x2 = (max_x + 1) as f32 / GRID_W as f32;
+    let mut y2 = (max_y + 1) as f32 / GRID_H as f32;
+    let min_width = 0.08;
+    let min_height = 0.10;
+    if x2 - x1 < min_width {
+        let center = (x1 + x2) / 2.0;
+        x1 = (center - min_width / 2.0).max(0.0);
+        x2 = (center + min_width / 2.0).min(1.0);
+    }
+    if y2 - y1 < min_height {
+        let center = (y1 + y2) / 2.0;
+        y1 = (center - min_height / 2.0).max(0.0);
+        y2 = (center + min_height / 2.0).min(1.0);
+    }
+    [x1, y1, x2, y2]
+}
+
+fn grid_luma(frame: &Frame) -> Vec<u8> {
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    let mut grid = vec![0u8; GRID_W * GRID_H];
+    if width == 0 || height == 0 || frame.rgb.len() < width * height * 3 {
+        return grid;
+    }
+    let luma_at = |x: usize, y: usize| -> u8 {
+        let offset = (y * width + x) * 3;
+        let r = frame.rgb[offset] as u32;
+        let g = frame.rgb[offset + 1] as u32;
+        let b = frame.rgb[offset + 2] as u32;
+        ((77 * r + 150 * g + 29 * b) >> 8) as u8
+    };
+    for gy in 0..GRID_H {
+        let y0 = gy * height / GRID_H;
+        let y1 = ((gy + 1) * height / GRID_H).max(y0 + 1).min(height);
+        for gx in 0..GRID_W {
+            let x0 = gx * width / GRID_W;
+            let x1 = ((gx + 1) * width / GRID_W).max(x0 + 1).min(width);
+            let mid_x = (x0 + x1) / 2;
+            let mid_y = (y0 + y1) / 2;
+            let sum = luma_at(x0, y0) as u32
+                + luma_at(mid_x, y0) as u32
+                + luma_at(x1 - 1, y0) as u32
+                + luma_at(x0, mid_y) as u32
+                + luma_at(mid_x, mid_y) as u32
+                + luma_at(x1 - 1, mid_y) as u32
+                + luma_at(x0, y1 - 1) as u32
+                + luma_at(mid_x, y1 - 1) as u32
+                + luma_at(x1 - 1, y1 - 1) as u32;
+            grid[gy * GRID_W + gx] = (sum / 9) as u8;
+        }
+    }
+    grid
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn frame_with_block(seq: u64, cx: f32, cy: f32) -> Frame {
+        let (width, height) = (160usize, 90usize);
+        let mut rgb = vec![40u8; width * height * 3];
+        let (block_w, block_h) = (24usize, 24usize);
+        let x0 = ((cx * width as f32) as isize - block_w as isize / 2).max(0) as usize;
+        let y0 = ((cy * height as f32) as isize - block_h as isize / 2).max(0) as usize;
+        let x0 = x0.min(width - block_w);
+        let y0 = y0.min(height - block_h);
+        for y in y0..y0 + block_h {
+            for x in x0..x0 + block_w {
+                let offset = (y * width + x) * 3;
+                rgb[offset] = 230;
+                rgb[offset + 1] = 230;
+                rgb[offset + 2] = 230;
+            }
+        }
+        Frame {
+            width: width as u32,
+            height: height as u32,
+            rgb,
+            seq,
+            capture_ts: Utc::now(),
+        }
+    }
+
+    fn frame_solid(seq: u64, value: u8) -> Frame {
+        let (width, height) = (160usize, 90usize);
+        Frame {
+            width: width as u32,
+            height: height as u32,
+            rgb: vec![value; width * height * 3],
+            seq,
+            capture_ts: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn periodic_left_right_wave_is_detected() {
+        let mut detector = WaveDetector::new(8.0);
+        let mut detected = Vec::new();
+        for index in 0..33u32 {
+            let t = index as f32 / 8.0;
+            let cx = 0.5 + 0.22 * (2.0 * std::f32::consts::PI * 2.0 * t).sin();
+            if let Some(hit) = detector.update(&frame_with_block(index as u64 + 1, cx, 0.45)) {
+                detected.push(hit);
+            }
+        }
+        assert!(!detected.is_empty(), "wave should be detected");
+        for hit in &detected {
+            assert_eq!(hit.label, "wave");
+            assert_eq!(hit.event, "wave");
+            assert!(hit.confidence >= 0.7, "confidence {}", hit.confidence);
+            assert!(hit.bbox[0] >= 0.0 && hit.bbox[2] <= 1.0);
+            assert!(hit.bbox[0] < hit.bbox[2] && hit.bbox[1] < hit.bbox[3]);
+        }
+    }
+
+    #[test]
+    fn static_scene_and_linear_pan_are_not_waves() {
+        let mut detector = WaveDetector::new(8.0);
+        for index in 0..24u64 {
+            assert!(detector
+                .update(&frame_with_block(index + 1, 0.5, 0.5))
+                .is_none());
+        }
+        for index in 0..25u64 {
+            let cx = 0.15 + 0.7 * (index as f32 / 24.0);
+            assert!(detector
+                .update(&frame_with_block(index + 25, cx, 0.5))
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn whole_frame_flicker_is_ignored() {
+        let mut detector = WaveDetector::new(8.0);
+        for index in 0..24u64 {
+            let value = if index % 2 == 0 { 40 } else { 230 };
+            assert!(detector.update(&frame_solid(index + 1, value)).is_none());
+        }
+    }
+}

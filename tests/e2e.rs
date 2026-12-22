@@ -43,6 +43,7 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
         max_frames,
         quiet: true,
         emit_stdout: false,
+        gestures: false,
     };
 
     run(run_config(2)).expect("first pipeline run");
@@ -83,4 +84,94 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
             .any(|label| label == "bus" || label == "person"),
         "expected bus or person labels, got: {labels:?}"
     );
+}
+
+#[test]
+fn wave_gesture_emits_signed_atom() {
+    if std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skip: brak ffmpeg");
+        return;
+    }
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let video = directory.path().join("wave.mp4");
+    let generated = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=8:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:s=32x60:r=8:d=3",
+            "-filter_complex",
+            "[0][1]overlay=x='W/2+W/4*sin(2*PI*t*2)-w/2':y='H/2-h/2'",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&video)
+        .status()
+        .expect("run ffmpeg");
+    if !generated.success() {
+        eprintln!("skip: ffmpeg nie potrafi wygenerować klipu testowego");
+        return;
+    }
+
+    let proof_log = directory.path().join("proof.jsonl");
+    let key_file = directory.path().join("sensor.key");
+    run(RunConfig {
+        source: video.to_string_lossy().into_owned(),
+        camera_id: "cam-wave".to_string(),
+        model: None,
+        detector: "motion".to_string(),
+        fps: 2.0,
+        width: 320,
+        height: 180,
+        min_confidence: 0.5,
+        proof_log: proof_log.clone(),
+        key_file,
+        socket: None,
+        realtime: false,
+        loop_file: false,
+        max_frames: 0,
+        quiet: true,
+        emit_stdout: false,
+        gestures: true,
+    })
+    .expect("wave pipeline run");
+
+    let content = std::fs::read_to_string(&proof_log).expect("proof log exists");
+    let mut waves = Vec::new();
+    for line in content.lines() {
+        let entry: serde_json::Value = serde_json::from_str(line).expect("valid log line");
+        let atom: Atom = serde_json::from_value(entry["atom"].clone()).expect("atom parses");
+        verify_atom_signature(&atom).expect("wave atom signature verifies");
+        if atom.payload.label() == "wave" {
+            waves.push(atom);
+        }
+    }
+    assert!(
+        !waves.is_empty(),
+        "expected at least one wave atom in the synthetic oscillating clip"
+    );
+    for wave in &waves {
+        match &wave.payload {
+            jfp_sensor_interface::AtomPayload::Vision(vision) => {
+                assert_eq!(vision.event, "wave");
+                assert_eq!(vision.label, "wave");
+                assert_eq!(vision.detector_model, "motion-gesture@v1");
+                assert!(vision.bbox[0] < vision.bbox[2] && vision.bbox[1] < vision.bbox[3]);
+            }
+            other => panic!("expected Vision payload, got {}", other.label()),
+        }
+    }
 }

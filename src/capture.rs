@@ -150,24 +150,53 @@ pub fn redact_source(source: &str) -> String {
     source.to_string()
 }
 
+fn video_device_number(name: &str) -> Option<u32> {
+    name.strip_prefix("video")?.parse().ok()
+}
+
+fn pick_camera_device(names: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut devices: Vec<(u32, String)> = names
+        .into_iter()
+        .filter_map(|name| {
+            video_device_number(&name).map(|number| (number, format!("/dev/{name}")))
+        })
+        .collect();
+    devices.sort_by_key(|(number, _)| *number);
+    devices.into_iter().next().map(|(_, device)| device)
+}
+
 /// Best-effort auto-detection of a V4L2 camera device on Linux.
-/// Returns the first `/dev/videoN` that exists (sorted numerically).
+/// Returns the lowest-numbered `/dev/videoN` that exists.
 pub fn detect_camera() -> Option<String> {
-    let mut devices: Vec<String> = std::fs::read_dir("/dev")
+    let names = std::fs::read_dir("/dev")
         .ok()?
         .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with("video"))
-        .map(|name| format!("/dev/{name}"))
-        .collect();
-    devices.sort();
-    devices.into_iter().next()
+        .filter_map(|entry| entry.file_name().into_string().ok());
+    pick_camera_device(names)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn camera_detection_sorts_numerically_and_ignores_non_video_names() {
+        let names = vec![
+            "video10".to_string(),
+            "video2".to_string(),
+            "video0".to_string(),
+            "video".to_string(),
+            "videoX".to_string(),
+            "null".to_string(),
+        ];
+        assert_eq!(pick_camera_device(names).as_deref(), Some("/dev/video0"));
+        let only_ten = vec!["video10".to_string(), "video23".to_string()];
+        assert_eq!(
+            pick_camera_device(only_ten).as_deref(),
+            Some("/dev/video10")
+        );
+    }
 
     #[test]
     fn redact_source_hides_rtsp_credentials() {

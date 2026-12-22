@@ -8,13 +8,34 @@
 use crate::capture::{redact_source, Capture, CaptureConfig};
 use crate::daemon::AgentHub;
 use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
+use crate::gesture::WaveDetector;
 use crate::signing::SensorKey;
 use crate::tracker::Tracker;
 use crate::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, ValidationError, VisionPayload,
 };
+use chrono::{DateTime, Utc};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set by the CLI signal handler (SIGINT/SIGTERM) to stop the pipeline cleanly:
+/// ffmpeg is killed, the socket removed and the proof chain left consistent.
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_stop() {
+    STOP_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+pub fn stop_requested() -> bool {
+    STOP_REQUESTED.load(Ordering::SeqCst)
+}
+
+/// Capture rate used when wave detection is enabled. Detection itself still
+/// runs at the configured `--fps` (every Nth frame), while the gesture
+/// heuristic needs enough temporal samples to see left-right oscillation.
+pub const GESTURE_CAPTURE_FPS: f32 = 8.0;
+pub const GESTURE_MODEL_ID: &str = "motion-gesture@v1";
 
 #[derive(Clone, Debug)]
 pub struct RunConfig {
@@ -34,6 +55,69 @@ pub struct RunConfig {
     pub max_frames: u64,
     pub quiet: bool,
     pub emit_stdout: bool,
+    pub gestures: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_vision(
+    payload: VisionPayload,
+    timestamp: DateTime<Utc>,
+    confidence: f32,
+    source_id: &str,
+    key: &SensorKey,
+    gate: &JfpBox,
+    chain: &mut ProofChain,
+    hub: Option<&AgentHub>,
+    emit_stdout: bool,
+    atoms: &mut u64,
+    skipped: &mut u64,
+) -> Result<(), String> {
+    let mut atom = Atom::from_payload(
+        timestamp,
+        AtomPayload::Vision(payload),
+        AtomMetadata {
+            confidence,
+            source_id: source_id.to_string(),
+            noise: 0.0,
+        },
+        AtomAuth {
+            signature: String::new(),
+            key_id: String::new(),
+        },
+    )
+    .map_err(|error| format!("cannot build atom: {error}"))?;
+    key.sign_atom(&mut atom)?;
+
+    match gate.accept(atom) {
+        Ok(accepted) => {
+            chain
+                .append_atom(&accepted)
+                .map_err(|error| format!("proof chain error: {error}"))?;
+            if emit_stdout {
+                let frame_text = accepted
+                    .to_jfp_frame()
+                    .map_err(|error| format!("cannot format JFP frame: {error}"))?;
+                let mut stdout = std::io::stdout().lock();
+                if let Err(error) = writeln!(stdout, "{frame_text}") {
+                    if error.kind() != std::io::ErrorKind::BrokenPipe {
+                        eprintln!("jfp-sensor: cannot write frame to stdout: {error}");
+                    }
+                }
+            }
+            if let Some(hub) = hub {
+                hub.publish(&accepted);
+            }
+            *atoms += 1;
+        }
+        Err(ValidationError::ConfidenceTooLow { .. }) => {
+            *skipped += 1;
+        }
+        Err(error) => {
+            *skipped += 1;
+            eprintln!("jfp-sensor: atom rejected: {error}");
+        }
+    }
+    Ok(())
 }
 
 pub fn run(config: RunConfig) -> Result<(), String> {
@@ -55,9 +139,16 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     };
     let model_id = detector.model_id();
 
+    let capture_fps = if config.gestures {
+        config.fps.max(GESTURE_CAPTURE_FPS)
+    } else {
+        config.fps
+    };
+    let detection_stride = (capture_fps / config.fps).round().max(1.0) as u64;
+
     let mut capture = Capture::open(&CaptureConfig {
         source: config.source.clone(),
-        fps: config.fps,
+        fps: capture_fps,
         width: config.width,
         height: config.height,
         realtime: config.realtime,
@@ -65,16 +156,18 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     })?;
     let mut chain = ProofChain::new(&config.proof_log, "0".repeat(64));
     let mut tracker = Tracker::new();
+    let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
     let hub = match &config.socket {
         Some(path) => Some(AgentHub::start(path)?),
         None => None,
     };
     if !config.quiet {
         eprintln!(
-            "jfp-sensor: camera ready (camera={} source={} detector={})",
+            "jfp-sensor: camera ready (camera={} source={} detector={} gestures={})",
             config.camera_id,
             redact_source(&config.source),
-            model_id
+            model_id,
+            if config.gestures { "wave" } else { "off" }
         );
         if let Some(socket) = &config.socket {
             eprintln!("jfp-sensor: agent socket ready: {}", socket.display());
@@ -93,69 +186,72 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     let source_id = format!("camera:{}", config.camera_id);
 
     let (mut frames, mut atoms, mut skipped) = (0u64, 0u64, 0u64);
-    while let Some(frame) = capture.next_frame()? {
+    while !stop_requested() {
+        let Some(frame) = capture.next_frame()? else {
+            break;
+        };
         frames += 1;
-        let detections = detector.detect(&frame)?;
-        let tracked = tracker.update(detections);
         let frame_sha256 = frame.sha256_hex();
         let frame_id = format!("{}:f-{:06}", config.camera_id, frame.seq);
 
-        for tracked_detection in tracked {
-            let payload = VisionPayload {
-                camera_id: config.camera_id.clone(),
-                frame_id: frame_id.clone(),
-                frame_sha256: frame_sha256.clone(),
-                track_id: tracked_detection.track_id,
-                event: tracked_detection.event.to_string(),
-                label: tracked_detection.detection.label.clone(),
-                bbox: tracked_detection.detection.bbox,
-                raw_score: tracked_detection.detection.score,
-                detector_model: model_id.clone(),
-            };
-            let mut atom = Atom::from_payload(
-                frame.capture_ts,
-                AtomPayload::Vision(payload),
-                AtomMetadata {
-                    confidence: tracked_detection.detection.score,
-                    source_id: source_id.clone(),
-                    noise: 0.0,
-                },
-                AtomAuth {
-                    signature: String::new(),
-                    key_id: String::new(),
-                },
-            )
-            .map_err(|error| format!("cannot build atom: {error}"))?;
-            key.sign_atom(&mut atom)?;
+        if let Some(detector) = wave_detector.as_mut() {
+            if let Some(wave) = detector.update(&frame) {
+                let payload = VisionPayload {
+                    camera_id: config.camera_id.clone(),
+                    frame_id: frame_id.clone(),
+                    frame_sha256: frame_sha256.clone(),
+                    track_id: 0,
+                    event: wave.event.to_string(),
+                    label: wave.label.to_string(),
+                    bbox: wave.bbox,
+                    raw_score: wave.confidence,
+                    detector_model: GESTURE_MODEL_ID.to_string(),
+                };
+                process_vision(
+                    payload,
+                    frame.capture_ts,
+                    wave.confidence,
+                    &source_id,
+                    &key,
+                    &gate,
+                    &mut chain,
+                    hub.as_ref(),
+                    config.emit_stdout,
+                    &mut atoms,
+                    &mut skipped,
+                )?;
+            }
+        }
 
-            match gate.accept(atom) {
-                Ok(accepted) => {
-                    chain
-                        .append_atom(&accepted)
-                        .map_err(|error| format!("proof chain error: {error}"))?;
-                    if config.emit_stdout {
-                        let frame_text = accepted
-                            .to_jfp_frame()
-                            .map_err(|error| format!("cannot format JFP frame: {error}"))?;
-                        let mut stdout = std::io::stdout().lock();
-                        if let Err(error) = writeln!(stdout, "{frame_text}") {
-                            if error.kind() != std::io::ErrorKind::BrokenPipe {
-                                eprintln!("jfp-sensor: cannot write frame to stdout: {error}");
-                            }
-                        }
-                    }
-                    if let Some(hub) = &hub {
-                        hub.publish(&accepted);
-                    }
-                    atoms += 1;
-                }
-                Err(ValidationError::ConfidenceTooLow { .. }) => {
-                    skipped += 1;
-                }
-                Err(error) => {
-                    skipped += 1;
-                    eprintln!("jfp-sensor: atom rejected: {error}");
-                }
+        let run_detection = !config.gestures || (frames - 1) % detection_stride == 0;
+        if run_detection {
+            let detections = detector.detect(&frame)?;
+            let tracked = tracker.update(detections);
+            for tracked_detection in tracked {
+                let payload = VisionPayload {
+                    camera_id: config.camera_id.clone(),
+                    frame_id: frame_id.clone(),
+                    frame_sha256: frame_sha256.clone(),
+                    track_id: tracked_detection.track_id,
+                    event: tracked_detection.event.to_string(),
+                    label: tracked_detection.detection.label.clone(),
+                    bbox: tracked_detection.detection.bbox,
+                    raw_score: tracked_detection.detection.score,
+                    detector_model: model_id.clone(),
+                };
+                process_vision(
+                    payload,
+                    frame.capture_ts,
+                    tracked_detection.detection.score,
+                    &source_id,
+                    &key,
+                    &gate,
+                    &mut chain,
+                    hub.as_ref(),
+                    config.emit_stdout,
+                    &mut atoms,
+                    &mut skipped,
+                )?;
             }
         }
 

@@ -13,11 +13,12 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 | `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2, auto-detected when `--source` is omitted), `rtsp://`, or a local video file → raw RGB24 frames at a fixed size and FPS |
 | `src/detector.rs` | `YoloDetector` (YOLOv8n ONNX, 80 COCO classes, NMS) and `MotionDetector` (frame difference, no model) |
 | `src/tracker.rs` | Greedy IoU tracker with stable `track_id` and `appear` / `track_update` events |
-| `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub |
+| `src/gesture.rs` | Model-free wave/attention heuristic: luminance grid → moving-region centroid oscillation → `wave` atom |
+| `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub (plus optional gesture branch) |
 | `src/setup.rs` | First-run bootstrap: data directory, model lookup/download with SHA-256, agent skill install, ffmpeg check |
 | `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
 | `src/client.rs` | Signed-atom client: queries the sensor and verifies every Ed25519 signature, rejecting the whole batch on failure |
-| `src/main.rs` | CLI: `setup`, `run`, `latest`, `watch`, `sense`, `demo`; bare `jfp-sensor` starts the camera sensor |
+| `src/main.rs` | CLI: `setup`, `start`, `stop`, `status`, `run`, `latest`, `watch`, `sense`, `demo`; bare `jfp-sensor` starts the camera sensor |
 | `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
 ## Documentation
@@ -45,15 +46,25 @@ cargo install --path .
 # 2. Check the machine, fetch the detector model once, install the agent skill
 jfp-sensor setup
 
-# 3. Start the camera sensor (no flags; /dev/video* is auto-detected)
-jfp-sensor
+# 3. Start the camera sensor in the background (no flags; /dev/video* is auto-detected)
+jfp-sensor start
 ```
 
-`jfp-sensor` keeps running in the foreground and serves `/tmp/jfp-sensor.sock`. Ask your AI agent to look through the camera, or query it yourself from another terminal:
+`jfp-sensor start` returns once the agent socket is ready and prints the socket path, log path, and query command; `jfp-sensor status` checks it and `jfp-sensor stop` shuts it down cleanly. Prefer `jfp-sensor start` (or `jfp-sensor` for a foreground run) after asking the owner — the camera is privacy-sensitive.
+
+Ask your AI agent to look through the camera, or query it yourself from another terminal:
 
 ```bash
 jfp-sensor sense --seconds 5 --format text
+
+# Wave at the camera: the sensor emits a signed `wave` atom ("notice me")
+jfp-sensor sense --seconds 5 --label wave --format text
+jfp-sensor watch --label wave --format text
 ```
+
+### Human ↔ agent attention (wave)
+
+The default laptop-agent flow includes a small, model-free gesture heuristic: capture runs at 8 fps, the moving-region centroid is tracked, and a left-right oscillation produces a signed atom with `event: "wave"`, `label: "wave"`, `bbox`, confidence, and `detector_model: "motion-gesture@v1"`. Whole-frame flicker and straight-line movement are rejected; this is a heuristic hint for the agent, **not** a calibrated gesture classifier. Disable it with `--no-gestures` (e.g. `jfp-sensor start --no-gestures`) to save CPU. A dedicated "stop / don't do that" gesture is not implemented yet.
 
 On first start the sensor downloads `yolov8n.onnx` once (12.8 MB, SHA-256 verified) into its data directory. If the download is not possible it falls back to the built-in motion detector instead of failing; `--no-download` disables the download, `--detector motion` skips the model entirely. `jfp-sensor setup` installs the agent skill into `~/.agents/skills/jfp-sensor-sense/` and links it into existing `~/.claude/skills`, `~/.codex/skills`, and `~/.hermes/skills` directories.
 
@@ -98,7 +109,7 @@ jfp-sensor run --source rtsp://user:pass@192.168.1.50/stream1 \
 cargo run --release -- run --source /dev/video0 --camera-id cam-01 --fps 2
 ```
 
-`run` keeps working in the foreground: it prints JFP frames to stdout, appends to `jfp-sensor-proof.jsonl`, and serves `/tmp/jfp-sensor.sock`. Put it in the background (systemd unit, `&`, or tmux) when an agent is supposed to query it.
+`start` runs the same pipeline in the background (log and state in the sensor data directory, e.g. `~/.local/share/jfp-sensor/`); `run` keeps working in the foreground: it prints JFP frames to stdout, appends to `jfp-sensor-proof.jsonl`, and serves `/tmp/jfp-sensor.sock`. `Ctrl-C` / `SIGTERM` stops cleanly: the socket is removed and `ffmpeg` is terminated.
 
 On a fresh clone, `vendor/` makes the crate self-contained; `models/` and `testdata/` are gitignored. The model is optional (auto-downloaded on first start, or motion fallback); `testdata/` is only needed for the e2e test. The installed binary name is `jfp-sensor`.
 
@@ -180,7 +191,9 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 - `ProofChain::new` resumes `prev_hash` and `counter` from the last line of an existing log instead of restarting from the zero seed; `append_atom` includes the full atom and `fsync`s the log.
 - `VisionPayload` was added to `AtomPayload`; existing `Spatial`/`Sonic` variants and the `UniversalBridge` are unchanged.
 - First-run bootstrap (`src/setup.rs`): bare `jfp-sensor` starts the camera, resolves the model (`./models/`, data dir, or one-time SHA-256-verified download) with a motion fallback, and `jfp-sensor setup` checks ffmpeg/camera and installs the agent skill. The binary is now `jfp-sensor` (no more `jfp-sensor-interface` mismatch).
-- 23 tests total (20 unit + 2 signed-client tests + 1 end-to-end). The e2e test runs the pipeline on `testdata/bus.mp4`, verifies signatures, the resumed chain, and that `bus`/`person` atoms appear; it skips when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
+- Background controls: `start` / `stop` / `status` manage a background sensor with a pid/socket state file and log in the data directory; `SIGINT`/`SIGTERM` stop the pipeline cleanly (socket removed, no orphan `ffmpeg`).
+- Wave attention: `src/gesture.rs` emits signed `wave` atoms (motion-oscillation heuristic, no extra model); enabled by default, disable with `--no-gestures`; agent queries `sense --label wave` or `watch --label wave`. Numbered camera detection sorts `/dev/videoN` numerically.
+- 28 tests total (24 unit + 2 signed-client tests + 2 end-to-end). The e2e tests run the pipeline on `testdata/bus.mp4` (YOLO, signatures, resumed chain, `bus`/`person` labels) and on a synthetic oscillating clip (motion detector + `wave` atom), and skip when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
 - `jfp-sensor-sense` agent skill lives in `.agents/skills/jfp-sensor-sense/SKILL.md`; `jfp-sensor setup` installs it into `~/.agents/skills/` and links it into existing harness directories (`~/.claude/skills/`, `~/.codex/skills/`, `~/.hermes/skills/`).
 - `latest`, `sense`, and `watch` all verify each atom's Ed25519 signature before printing; a bad signature fails the `latest`/`sense` query and is dropped by `watch`.
 
@@ -191,7 +204,7 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 - **Single camera per process**; the socket hub is in-memory (last 500 atoms) and the proof log has no rotation or external anchor. Anyone with write access to the log can recompute the whole chain; `key_id` is self-declared in the atom, so the agent trusts the local socket owner rather than a pinned key.
 - **No key pinning or revocation** yet; `auth.key_id` is the public key itself.
 - **Linux only** (Unix socket, `/dev/video*`, `ffmpeg` in `PATH`).
-- **Motion detector** only reports the label `motion` and its score is a crude frame-difference heuristic.
+- **Motion detector** only reports the label `motion` and its score is a crude frame-difference heuristic. The `wave` gesture is likewise a motion heuristic: it can miss a small/distant wave or be triggered by oscillating scene motion; the "stop" gesture, ElderCare heartbeat/fall/immobility alarms, and config profiles are **not implemented yet**.
 - **ONNX Runtime is downloaded at build time** by the `ort` crate (`download-binaries`); there is no offline build path without a system ONNX Runtime yet.
 - **YOLOv8n** is a small general-purpose COCO model; it has no CCTV-specific classes (weapons, loitering, zones) and runs on CPU at a few FPS.
 

@@ -3,7 +3,7 @@
 **Reviewed commit:** `1120b0c` (branch `main`, code version `v0.1.0`)
 **Review date:** 2026-12-22
 **License note:** the reviewed code is unchanged in `v0.2.0`; the license transition happened at commit `c68ffb3` (see [`LICENSE-HISTORY.md`](../LICENSE-HISTORY.md)).
-**Post-review update (2026-12-22):** first-run bootstrap (`src/setup.rs`), `jfp-sensor setup`, bare `jfp-sensor` = camera sensor, binary renamed to `jfp-sensor`, copyright holder name corrected. See APP-14 and COR-10; test suite is now 23 tests.
+**Post-review update (2026-12-22):** first-run bootstrap (`src/setup.rs`), `jfp-sensor setup`, bare `jfp-sensor` = camera sensor, binary renamed to `jfp-sensor`, copyright holder name corrected. See APP-14 and COR-10. Follow-up minimal working slice: background `start`/`stop`/`status`, graceful shutdown (OPS-05 fixed), numeric camera sort (COR-02 partial), model-free `wave` attention atom (APP-11 partial), synthetic wave e2e. Test suite is now 28 tests (24 unit + 2 client + 2 e2e).
 **Reviewer:** AI code review (full source read + `cargo test --all-targets`)
 **Scope:** entire working tree (`src/`, `tests/`, `vendor/`, `.agents/skills/`, README, reports). Not reviewed: live camera hardware (no `/dev/video*` on the review machine), live RTSP streams, long-running stability.
 
@@ -84,7 +84,7 @@ Detailed module map, atom schema, proof-chain format, socket protocol: [ARCHITEC
 - **Deterministic preprocessing:** letterbox 640×480 with fill 114, bilinear resize, per-class NMS 0.45, `[0,1]` clip, degenerate-box drop (`src/detector.rs`).
 - **Model provenance:** `model_id` includes SHA-256 of the ONNX file → `detector_model` in every atom.
 - **Resource discipline:** 1 process per camera, 500-atom in-memory ring, no frames persisted, socket `0600`, key `0600`, small code base (~2.6k lines) without async runtime.
-- **Engineering hygiene:** clippy `-D warnings` clean; vendored crates make a fresh clone self-contained; 23 tests including a real-model e2e; e2e actually ran during this review.
+- **Engineering hygiene:** clippy `-D warnings` clean; vendored crates make a fresh clone self-contained; 28 tests including a real-model e2e and a synthetic wave e2e; e2e actually ran during this review.
 
 ---
 
@@ -177,11 +177,10 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Direction:** counters (frames, detections, atoms, skipped, FPS, subscriber count), periodic health line/atom, optional `--metrics-addr` Prometheus endpoint; structured JSON logs.
 - **Acceptance:** health visible without attaching a debugger; documented fields.
 
-#### OPS-05 — No SIGTERM handling; stale socket until next start (P2, OPEN)
-- **Where:** process exits via default signal; cleanup relies on `Drop`; next `AgentHub::start` removes stale socket.
-- **Impact:** tolerable, but no graceful flush/close; `systemd stop` may kill ffmpeg child via drop only if handler runs.
-- **Direction:** signal handler that stops capture loop, drops hub (removes socket), kills ffmpeg, exits 0.
-- **Acceptance:** `SIGTERM` removes socket and exits cleanly; no orphan `ffmpeg`.
+#### OPS-05 — No SIGTERM handling; stale socket until next start (FIXED 2026-12-22)
+- **Where:** `src/main.rs`, `src/pipeline.rs`, `src/capture.rs`, `src/daemon.rs`.
+- **Resolution:** `run` installs SIGINT/SIGTERM handlers that set a stop flag; the capture loop exits, `AgentHub` drop removes the socket, `Capture` drop kills/wait `ffmpeg`, and `jfp-sensor stop` sends TERM to the process group, falls back to KILL, and cleans up tracked children. Verified manually: foreground SIGTERM exits 0; `start`/`stop` leaves no socket, state file, or orphan `ffmpeg`.
+- **Acceptance:** `SIGTERM` removes socket and exits cleanly; no orphan `ffmpeg` (manual check done; automated process-level test remains a nice-to-have).
 
 #### OPS-06 — Proof log unbounded; `fsync` per atom (P2, OPEN)
 - **Where:** `src/lib.rs:319–340`.
@@ -203,11 +202,11 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Direction:** parse ffmpeg PTS (e.g. `-vf showinfo` or output PTS metadata) and carry source time + receive time; expose clock source in payload; document for live cameras.
 - **Acceptance:** file playback atoms carry media timestamps; tests verify monotonic PTS.
 
-#### COR-02 — `detect_camera` picks the wrong device (P1, OPEN)
-- **Where:** `src/capture.rs:136–149`.
-- **Evidence:** sorts names lexicographically: `/dev/video10` < `/dev/video2`; may select a metadata node or an infrared/aux stream instead of the main capture node.
-- **Direction:** sort numerically; prefer nodes whose V4L2 capabilities include video capture (not metadata); allow `--camera-index`.
-- **Acceptance:** unit test with mocked names; docs note how to choose explicitly.
+#### COR-02 — `detect_camera` picks the wrong device (P1, PARTIAL — numeric sort fixed 2026-12-22)
+- **Where:** `src/capture.rs` (`detect_camera`, `pick_camera_device`).
+- **Evidence:** sorted names lexicographically: `/dev/video10` < `/dev/video2`; may select a metadata node or an infrared/aux stream instead of the main capture node.
+- **Resolution (partial):** names are now parsed as `videoN` and sorted numerically; unit test `camera_detection_sorts_numerically_and_ignores_non_video_names` covers `/dev/video0`, `video2` before `video10`, and non-numeric names.
+- **Remaining:** prefer nodes whose V4L2 capabilities include video capture (not metadata); allow explicit device/index selection (already possible via `--source /dev/videoN`).
 
 #### COR-03 — Confidence is raw score; `noise` hardcoded 0.0 (P1, OPEN)
 - **Where:** `src/pipeline.rs:106`, `src/detector.rs` (`score`), `src/lib.rs`.
@@ -342,11 +341,11 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Goal:** example recipes: presence → home automation, person in restricted zone → alert, retail occupancy counts, robot obstacle events.
 - **Acceptance:** documented examples under `examples/` with a tiny consumer script per platform.
 
-#### APP-11 — Agent interaction events: attention / gestures (P1, OPEN)
-- **Goal (near-term focus):** human ↔ agent interaction through the laptop/PC camera: user waves → agent notices ("zauważ mnie"); user signals "stop / don't do that" → agent pauses/stops an action. Exposed as signed atoms (e.g. `attention.wave`, `gesture.stop`) via the same hub, documented in the skill/tool layer.
-- **Where:** new gesture/pose model or temporal motion heuristic in `src/detector.rs` (or new detector), event rules in `src/pipeline.rs`, skill/tool docs in `.agents/skills/jfp-sensor-sense/SKILL.md`.
-- **Constraint:** YOLOv8n COCO has no gesture classes; a pose/hand landmark model or documented heuristic is required. False positives must be acceptable for the use case (a wrong "stop" is better than a missed "notice me" only if documented; make sensitivity configurable).
-- **Acceptance:** synthetic/demo clip produces wave and stop gesture atoms with timestamps and confidence; skill documents how an agent subscribes and reacts; tests cover recognition and rejection of non-gesture motion.
+#### APP-11 — Agent interaction events: attention / gestures (P1, PARTIAL 2026-12-22)
+- **Goal (near-term focus):** human ↔ agent interaction through the laptop/PC camera: user waves → agent notices ("zauważ mnie"); user signals "stop / don't do that" → agent pauses/stops an action. Exposed as signed atoms (e.g. `wave`, `stop`) via the same hub, documented in the skill/tool layer.
+- **Implemented (wave attention):** `src/gesture.rs` (`WaveDetector`) stores a 32×18 luminance grid per frame, tracks the centroid of changing cells, rejects whole-frame flicker (>40% cells changed) and linear movement, and emits a signed `VisionPayload` atom with `event: "wave"`, `label: "wave"`, `track_id: 0`, `bbox`, confidence 0.72–0.95, `detector_model: "motion-gesture@v1"`, 2 s cooldown. `pipeline.rs` captures at 8 fps when gestures are on and runs detection at `--fps`; enabled by default, `--no-gestures` disables. Unit tests cover wave recognition/box/confidence, static + linear pan rejection, whole-frame flicker rejection; e2e test synthesizes an oscillating clip and verifies the signed `wave` atom. Skill documents `sense`/`watch --label wave`.
+- **Remaining:** dedicated "stop / don't do that" gesture, sensitivity/cooldown configuration, calibrated classifier or pose model for fewer false positives, explicit agent reaction loop (e.g. pause/ack policy), and live-camera tuning. The `wave` atom is a heuristic hint, not a calibrated gesture classifier.
+- **Acceptance:** synthetic/demo clip produces `wave` atoms with timestamps and confidence (done); stop gesture atoms + skill flow remain.
 - **See:** [VISION.md](./VISION.md) §2.
 
 #### APP-12 — ElderCare monitoring profile (P1, OPEN — flagship)
@@ -366,7 +365,7 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Goal:** clone → install → start camera → agent can query, with no flags and no manual model setup. The simple default must still be the full engine, not a demo.
 - **Implemented:** bare `jfp-sensor` starts the camera sensor (auto-detects `/dev/video*`); `src/setup.rs` resolves `./models/yolov8n.onnx`, then the data dir, then performs a one-time SHA-256-verified download, and falls back to the motion detector when unavailable; `jfp-sensor setup` checks ffmpeg/camera, prepares the model and installs the agent skill into `~/.agents/skills/` plus existing `~/.claude/skills`, `~/.codex/skills`, `~/.hermes/skills`; startup prints the socket path and the agent query command; RTSP credentials are redacted in printed sources; the binary target is now `jfp-sensor`.
 - **Acceptance:** covered by unit tests for data dir/model lookup/skill install/redaction and manual first-run checks; e2e still passes.
-- **Remaining (not blocking):** first-run wizard/TUI, config file/profiles (APP-13), gesture interaction (APP-11), packaging (`.deb`/AUR/Homebrew) and systemd user unit.
+- **Remaining (not blocking):** first-run wizard/TUI, config file/profiles (APP-13), stop gesture and richer interaction (APP-11), packaging (`.deb`/AUR/Homebrew) and systemd user unit.
 - **See:** [VISION.md](./VISION.md) §1–2, [PROFILES.md](./PROFILES.md).
 
 ---
@@ -378,7 +377,7 @@ Product intent and target profiles: [VISION.md](./VISION.md), [PROFILES.md](./PR
 | Phase | Focus | Findings / tasks | Definition of done |
 |---|---|---|---|
 | **0 — Hardening** (days) | Make "certified atom" true | SEC-01, SEC-02, SEC-03, SEC-04, OPS-07, DOC-02, DOC-01 | Pin keys, verify chain, fail-closed resume, gate verifies or is renamed, CI fails when e2e skipped, docs consistent |
-| **1 — Product** (1–2 weeks) | Laptop agent + ElderCare event system | APP-14 (done), APP-13, APP-11, APP-01, APP-02, APP-03, APP-12, OPS-03, COR-01, COR-02, COR-03, OPS-01, OPS-02, OPS-05 | Zero-config laptop→agent start, profiles/config TOML, gesture/attention events, zones/rules, state machine, opt-in snapshots, ElderCare heartbeat/alarm/escalation MVP, RTSP reconnect, PTS timestamps, bounded queues |
+| **1 — Product** (1–2 weeks) | Laptop agent + ElderCare event system | APP-14 (done), APP-13, APP-11 (wave done), APP-01, APP-02, APP-03, APP-12, OPS-03, COR-01, COR-02 (partial), COR-03, OPS-01, OPS-02, OPS-05 (done) | Zero-config laptop→agent start, profiles/config TOML, gesture/attention events (wave done; stop remaining), zones/rules, state machine, opt-in snapshots, ElderCare heartbeat/alarm/escalation MVP, RTSP reconnect, PTS timestamps, bounded queues |
 | **2 — Scale & quality** | Fleet and custom models | APP-04, APP-07, APP-08, COR-05, COR-06, COR-08, COR-09, OPS-04, OPS-06 | Multi-camera hub, custom ONNX labels, better tracker, versioned schema, metrics/rotation |
 | **3 — Ecosystem** | Platform | APP-05, APP-06, APP-09, APP-10, DOC-05 | Audio, sensor fusion, replay, upstream crates published/CI drift check |
 
@@ -392,10 +391,10 @@ Each task's concrete acceptance criteria live with its finding above; [ROADMAP.m
 2. `SEC-03`: make `ProofChain::new` return `Result` and fail on unparseable non-empty tail.
 3. `SEC-02` (minimal): `jfp-sensor verify <log>` recomputing `entry_hash` and checking `counter`/`prev_hash` continuity.
 4. `OPS-07`: `REQUIRE_E2E=1` env switch in tests.
-5. `COR-02`: numeric sort in `detect_camera`.
+5. ~~`COR-02`: numeric sort in `detect_camera`.~~ Done 2026-12-22; V4L2 capability preference remains.
 6. ~~`COR-10`: require explicit subcommand.~~ Resolved differently: bare `jfp-sensor` starts the camera (APP-14).
 7. `DOC-02`: drop `Cargo.lock` from `.gitignore`.
-8. `SIGTERM` cleanup (`OPS-05`).
+8. ~~`SIGTERM` cleanup (`OPS-05`).~~ Done 2026-12-22: signal handler, clean stop, no orphan ffmpeg.
 
 ---
 

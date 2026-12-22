@@ -26,10 +26,15 @@ If `jfp-sensor` is not installed yet, build it from the repository root with `ca
 ## Commands
 
 ```bash
-# Start on the laptop camera (auto-detects /dev/video*; works with no flags)
+# Start the sensor in the background (prints pid, socket and log path)
+jfp-sensor start --source /dev/video0 --camera-id cam-01
+jfp-sensor status
+jfp-sensor stop
+
+# Or run in the foreground (auto-detects /dev/video*; works with no flags)
 jfp-sensor
 
-# Same with explicit settings (kept for power users)
+# Explicit settings (kept for power users)
 jfp-sensor run --camera-id cam-01 --fps 2 --min-confidence 0.5
 jfp-sensor run --source /dev/video0 --camera-id cam-01 --fps 2
 jfp-sensor run --source rtsp://user:pass@192.168.1.50/stream1 --camera-id cam-02 --fps 2
@@ -44,9 +49,18 @@ jfp-sensor sense  --seconds 5 --format text   # explicit verify-everything path
 jfp-sensor watch --label person --format text
 ```
 
-`jfp-sensor` (and `jfp-sensor run`) blocks in the foreground: start it in a background terminal/process when you need to query it, and stop it when the user asks. The agent socket is `/tmp/jfp-sensor.sock` by default.
+`jfp-sensor start` backgrounds the same pipeline as `run`, writes a state file and log in the sensor data directory, and returns once the socket is ready (or reports the startup error from the log). Use `jfp-sensor status` to check it and `jfp-sensor stop` to stop it cleanly (socket removed, ffmpeg stopped). `jfp-sensor` and `jfp-sensor run` block in the foreground. The agent socket is `/tmp/jfp-sensor.sock` by default. Always tell the user before starting the camera, and stop the sensor when the user asks.
 
 On first start, if no local model is present, the sensor downloads `yolov8n.onnx` once (12.8 MB, SHA-256 verified) into its data directory, or falls back to the built-in motion detector when offline. `--no-download` disables the download; `--detector motion` skips the model entirely.
+
+## Human ↔ agent attention (wave)
+
+The sensor runs a lightweight motion heuristic by default (capture at 8 fps, detection at `--fps`) and emits a signed atom with `event: "wave"`, `label: "wave"`, `detector_model: "motion-gesture@v1"` when a moving region oscillates left-right (a hand wave). It is a hint, not a calibrated gesture classifier: whole-frame lighting changes and linear movement are ignored, but false positives/negatives are possible.
+
+- Ask for attention: `jfp-sensor sense --seconds 5 --label wave --format text` (or `latest --label wave`).
+- Wait for a wave: `jfp-sensor watch --label wave --format text`.
+- When the user waves in front of the camera, treat the `wave` atom as "notice me" and respond; when the user mentions "stop / don't do that", note that a dedicated stop-gesture classifier is not implemented yet (only `wave` is emitted).
+- Disable the heuristic with `--no-gestures` (or `jfp-sensor start --no-gestures`) to save CPU.
 
 ## Verification
 

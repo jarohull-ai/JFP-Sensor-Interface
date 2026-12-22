@@ -12,6 +12,8 @@ use jfp_sensor_interface::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,
 };
 use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(
@@ -28,6 +30,12 @@ struct Cli {
 enum Command {
     /// Check the environment, prepare the model and install the agent skill.
     Setup(SetupArgs),
+    /// Start the camera sensor in the background (same options as `run`).
+    Start(RunArgs),
+    /// Stop a background sensor started with `jfp-sensor start`.
+    Stop,
+    /// Report whether the background sensor is running.
+    Status,
     /// Capture frames, detect objects, emit signed atoms, serve the agent socket.
     /// This is also what runs when you start `jfp-sensor` with no arguments.
     Run(RunArgs),
@@ -94,6 +102,9 @@ struct RunArgs {
     /// Do not print JFP frames to stdout or progress to stderr.
     #[arg(long)]
     quiet: bool,
+    /// Disable the built-in wave/attention gesture heuristic.
+    #[arg(long)]
+    no_gestures: bool,
 }
 
 impl Default for RunArgs {
@@ -115,6 +126,7 @@ impl Default for RunArgs {
             loop_file: false,
             max_frames: 0,
             quiet: false,
+            no_gestures: false,
         }
     }
 }
@@ -174,6 +186,21 @@ struct SenseArgs {
     format: OutputFormat,
 }
 
+/// Install SIGINT/SIGTERM handlers that request a clean pipeline stop.
+fn install_signal_handlers() {
+    extern "C" fn handle_signal(_signum: i32) {
+        jfp_sensor_interface::pipeline::request_stop();
+    }
+    extern "C" {
+        fn signal(signum: i32, handler: usize) -> usize;
+    }
+    unsafe {
+        // SIGINT = 2, SIGTERM = 15 on Linux.
+        signal(2, handle_signal as *const () as usize);
+        signal(15, handle_signal as *const () as usize);
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli
@@ -182,7 +209,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         Command::Demo => run_demo(),
         Command::Setup(args) => run_setup(args),
+        Command::Start(args) => run_start(args),
+        Command::Stop => run_stop(),
+        Command::Status => run_status(),
         Command::Run(args) => {
+            install_signal_handlers();
             let source = args.source.clone().or_else(detect_camera).ok_or_else(|| {
                 "no camera found (/dev/video*). Connect a webcam, or pass \
                      --source <device|video file|rtsp://...>; run `jfp-sensor setup` \
@@ -200,7 +231,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 (args.detector.clone(), args.model.clone())
             };
-            run(RunConfig {
+            let socket = args.socket.clone();
+            let _ = write_state(std::process::id(), &socket);
+            let result = run(RunConfig {
                 source,
                 camera_id: args.camera_id,
                 model,
@@ -211,13 +244,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 min_confidence: args.min_confidence,
                 proof_log: args.proof_log,
                 key_file: args.key_file,
-                socket: Some(args.socket),
+                socket: Some(socket),
                 realtime: args.realtime,
                 loop_file: args.loop_file,
                 max_frames: args.max_frames,
                 quiet: args.quiet,
                 emit_stdout: !args.quiet,
-            })?;
+                gestures: !args.no_gestures,
+            });
+            remove_state_if_owned();
+            result?;
             Ok(())
         }
         Command::Latest(args) => {
@@ -324,6 +360,271 @@ fn print_atoms(atoms: &[Atom], format: OutputFormat) -> Result<(), String> {
     }
 }
 
+fn state_path() -> Option<PathBuf> {
+    setup::data_dir().ok().map(|dir| dir.join("jfp-sensor.pid"))
+}
+
+fn read_state(path: &Path) -> Option<(u32, PathBuf)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim().parse().ok()?;
+    let socket = lines.next()?.trim();
+    if socket.is_empty() {
+        return None;
+    }
+    Some((pid, PathBuf::from(socket)))
+}
+
+fn write_state(pid: u32, socket: &Path) -> Result<(), String> {
+    let path = state_path().ok_or_else(|| {
+        "cannot determine a data directory: set HOME or JFP_SENSOR_DATA_DIR".to_string()
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!("cannot create data directory {}: {error}", parent.display())
+        })?;
+    }
+    std::fs::write(&path, format!("{pid}\n{}\n", socket.display()))
+        .map_err(|error| format!("cannot write state file {}: {error}", path.display()))
+}
+
+fn remove_state_if_owned() {
+    if let Some(path) = state_path() {
+        if let Some((pid, _)) = read_state(&path) {
+            if pid == std::process::id() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn child_pids(pid: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+        .ok()
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|value| value.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn last_log_line(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().to_string())
+}
+
+fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
+    if let Some(source) = &args.source {
+        command.arg("--source").arg(source);
+    }
+    command.arg("--camera-id").arg(&args.camera_id);
+    command.arg("--detector").arg(&args.detector);
+    if let Some(model) = &args.model {
+        command.arg("--model").arg(model);
+    }
+    if args.no_download {
+        command.arg("--no-download");
+    }
+    command.arg("--fps").arg(args.fps.to_string());
+    command.arg("--width").arg(args.width.to_string());
+    command.arg("--height").arg(args.height.to_string());
+    command
+        .arg("--min-confidence")
+        .arg(args.min_confidence.to_string());
+    command.arg("--proof-log").arg(&args.proof_log);
+    command.arg("--key-file").arg(&args.key_file);
+    command.arg("--socket").arg(&args.socket);
+    if args.realtime {
+        command.arg("--realtime");
+    }
+    if args.loop_file {
+        command.arg("--loop");
+    }
+    command.arg("--max-frames").arg(args.max_frames.to_string());
+    if args.quiet {
+        command.arg("--quiet");
+    }
+    if args.no_gestures {
+        command.arg("--no-gestures");
+    }
+}
+
+fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(path) = state_path() {
+        if let Some((pid, socket)) = read_state(&path) {
+            if process_alive(pid) {
+                println!(
+                    "jfp-sensor is already running (pid {pid}, socket {})",
+                    socket.display()
+                );
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if args.socket.exists() {
+        let _ = std::fs::remove_file(&args.socket);
+    }
+
+    let data_dir = setup::data_dir()?;
+    std::fs::create_dir_all(&data_dir).map_err(|error| {
+        format!(
+            "cannot create data directory {}: {error}",
+            data_dir.display()
+        )
+    })?;
+    let log_path = data_dir.join("jfp-sensor.log");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map_err(|error| format!("cannot open log {}: {error}", log_path.display()))?;
+    let log_errors = log
+        .try_clone()
+        .map_err(|error| format!("cannot clone log handle: {error}"))?;
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot locate jfp-sensor binary: {error}"))?;
+
+    let mut command = ProcessCommand::new(exe);
+    command.arg("run");
+    append_run_args(&mut command, &args);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_errors));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot start sensor in background: {error}"))?;
+    let pid = child.id();
+    write_state(pid, &args.socket)?;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while process_alive(pid) && !args.socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !process_alive(pid) {
+        let _ = std::fs::remove_file(&args.socket);
+        if let Some(path) = state_path() {
+            let _ = std::fs::remove_file(path);
+        }
+        let detail = last_log_line(&log_path)
+            .map(|line| format!(": {line}"))
+            .unwrap_or_default();
+        return Err(format!(
+            "sensor exited during startup{detail} (log: {})",
+            log_path.display()
+        )
+        .into());
+    }
+
+    println!("jfp-sensor started in background (pid {pid})");
+    println!("  socket: {}", args.socket.display());
+    if args.socket.exists() {
+        println!("  query:  jfp-sensor sense --seconds 5");
+    } else {
+        println!("  still starting — check log: {}", log_path.display());
+    }
+    println!("  log:    {}", log_path.display());
+    println!("  stop:   jfp-sensor stop");
+    Ok(())
+}
+
+fn run_stop() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(path) = state_path() else {
+        println!("jfp-sensor is not running (no data directory)");
+        return Ok(());
+    };
+    let Some((pid, socket)) = read_state(&path) else {
+        println!("jfp-sensor is not running");
+        return Ok(());
+    };
+    if !process_alive(pid) {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&socket);
+        println!("jfp-sensor is not running (removed stale state)");
+        return Ok(());
+    }
+
+    let children = child_pids(pid);
+    let group = format!("-{pid}");
+    let mut sent = ProcessCommand::new("kill")
+        .args(["-TERM", "--", &group])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !sent {
+        sent = ProcessCommand::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+    }
+    if !sent {
+        return Err(format!("could not stop process {pid} (kill failed)").into());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if process_alive(pid) {
+        let _ = ProcessCommand::new("kill")
+            .args(["-KILL", "--", &group])
+            .status();
+        let grace = Instant::now() + Duration::from_secs(2);
+        while process_alive(pid) && Instant::now() < grace {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    // Clean up any child (e.g. ffmpeg) that outlived the sensor process.
+    for child in children {
+        if process_alive(child) {
+            let _ = ProcessCommand::new("kill")
+                .args(["-KILL", &child.to_string()])
+                .status();
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&socket);
+    println!("jfp-sensor stopped (pid {pid})");
+    Ok(())
+}
+
+fn run_status() -> Result<(), Box<dyn std::error::Error>> {
+    let Some(path) = state_path() else {
+        println!("jfp-sensor is not running");
+        return Ok(());
+    };
+    match read_state(&path) {
+        Some((pid, socket)) if process_alive(pid) => {
+            let socket_state = if socket.exists() {
+                format!("socket {}", socket.display())
+            } else {
+                format!("socket not ready ({})", socket.display())
+            };
+            println!("jfp-sensor is running (pid {pid}, {socket_state})");
+        }
+        Some((_, socket)) => println!(
+            "jfp-sensor is not running (stale state for socket {})",
+            socket.display()
+        ),
+        None => println!("jfp-sensor is not running"),
+    }
+    Ok(())
+}
+
 fn run_setup(args: SetupArgs) -> Result<(), Box<dyn std::error::Error>> {
     println!("jfp-sensor setup");
     if setup::ffmpeg_available() {
@@ -362,10 +663,13 @@ fn run_setup(args: SetupArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     println!();
     println!("Next steps:");
-    println!("  1. Start the sensor:   jfp-sensor");
+    println!(
+        "  1. Start the sensor:   jfp-sensor start   (background; stop with `jfp-sensor stop`)"
+    );
     println!(
         "  2. Ask your agent:     \"What does the camera see?\"  (it runs `jfp-sensor sense --seconds 5`)"
     );
+    println!("     Wave at the camera: the agent can query `jfp-sensor sense --label wave`");
     Ok(())
 }
 

@@ -57,7 +57,7 @@ CLI flags override config values; config is validated and errors are explicit. E
 
 | Profile | Purpose | Required switches | Status | Tasks |
 |---|---|---|---|---|
-| `laptop-agent` *(default)* | Laptop/PC/device webcam for agent tool/skill; simple start, verified atoms, gestures/attention | auto-camera, COCO or motion detector, skill/tool integration | Core available; gestures/interaction planned | APP-11, T1.15 |
+| `laptop-agent` *(default)* | Laptop/PC/device webcam for agent tool/skill; simple start, verified atoms, gestures/attention | auto-camera, COCO or motion detector, skill/tool integration | Core available; wave attention implemented; stop gesture/config planned | APP-11, T1.15 |
 | `eldercare` | 24/7 home care supervision: "all ok" heartbeat, fall/breathing/immobility alarms, escalation, consent + opt-in evidence | presence heartbeat, immobility timer, fall detector, respiration modality, alarm escalation, snapshot policy | Planned (flagship) | APP-12, T1.16 |
 | `object-security` | Facility/object protection from webcam/RTSP/CCTV | zones, line crossing, dwell/loitering, tamper/health atoms, alarm | Planned | APP-01, APP-04 |
 | `personal-protection` | Personal safety events (duress gesture, anomaly) | gesture/anomaly detection, alert escalation | Research | APP-11 |
