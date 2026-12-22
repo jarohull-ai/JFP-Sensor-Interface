@@ -7,9 +7,9 @@
 //! Runs MediaPipe Palm Detection (`192x192`, 2016 anchors) followed by
 //! MediaPipe HandPose Estimation (`224x224`, 21 landmarks) on CPU through `ort`,
 //! then classifies:
-//! - 6 static hand poses (held stably for ~0.4 s + 2.0 s cooldown):
+//! - 7 static hand poses (held stably for ~0.4–0.5 s + 2.0 s cooldown):
 //!   `open_palm`, `closed_fist`, `thumbs_up`, `thumbs_down`, `pointing_up`,
-//!   `victory`;
+//!   `victory`, `finger_gun`;
 //! - 4 directional hand gestures (tracked strictly on the detected palm center
 //!   so head/background motion is ignored):
 //!   `swipe_left`, `swipe_right`, `move_up`, `move_down`.
@@ -29,6 +29,7 @@ const PALM_NMS_THRESHOLD: f32 = 0.30;
 const HAND_CONF_THRESHOLD: f32 = 0.55;
 
 const STATIC_HOLD_SECONDS: f32 = 0.40;
+const FINGER_GUN_HOLD_SECONDS: f32 = 0.50;
 const STATIC_COOLDOWN_SECONDS: f32 = 2.0;
 const STATIC_MAX_STEP: f32 = 0.05;
 const CROSS_GUARD_SECONDS: f32 = 0.50;
@@ -153,7 +154,12 @@ impl HandGestureTracker {
                 self.current_pose = Some(pose);
                 self.pose_frames = 1;
             }
-            let hold_frames = self.frames(STATIC_HOLD_SECONDS).max(2);
+            let hold_seconds = if pose == "finger_gun" {
+                FINGER_GUN_HOLD_SECONDS
+            } else {
+                STATIC_HOLD_SECONDS
+            };
+            let hold_frames = self.frames(hold_seconds).max(2);
             let cooldown_ok = match (self.last_static_emit, self.last_static_pose) {
                 (Some(last_frame), Some(last_pose)) if last_pose == pose => {
                     self.frame_index.saturating_sub(last_frame)
@@ -279,7 +285,7 @@ impl HandGestureTracker {
     }
 }
 
-/// Pure geometric classifier for the 6 static hand poses from 21 normalized
+/// Pure geometric classifier for the 7 static hand poses from 21 normalized
 /// MediaPipe landmarks.
 pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
     let wrist = lm[0];
@@ -313,11 +319,17 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
         return Some("victory");
     }
 
-    // 3. Pointing up: only index extended and pointing upward in frame coords.
+    // 3. Only index extended (middle/ring/pinky curled) -> distinguish
+    //    `finger_gun` (thumb extended up/sideways) vs `pointing_up` (thumb tucked).
     if index_ext && middle_curled && ring_curled && pinky_curled {
+        let thumb_ext = thumb_extended(lm, palm_size);
+        let thumb_dy = lm[4][1] - lm[2][1]; // negative = up, ~0 = sideways
+        if thumb_ext && thumb_dy <= palm_size * 0.25 && dist2d(lm[4], lm[8]) > palm_size * 0.55 {
+            return Some("finger_gun");
+        }
         let idx_dy = lm[5][1] - lm[8][1]; // positive when tip is above MCP
         let idx_dx = (lm[8][0] - lm[5][0]).abs();
-        if idx_dy > palm_size * 0.25 && idx_dy > idx_dx * 0.8 {
+        if !thumb_ext && idx_dy > palm_size * 0.25 && idx_dy > idx_dx * 0.8 {
             return Some("pointing_up");
         }
     }
@@ -918,6 +930,10 @@ mod tests {
                 "victory",
                 synthetic_hand(0.5, 0.5, true, true, false, false, "tucked"),
             ),
+            (
+                "finger_gun",
+                synthetic_hand(0.5, 0.5, true, false, false, false, "open"),
+            ),
         ];
 
         for (expected, pose) in cases {
@@ -929,7 +945,7 @@ mod tests {
 
             let mut tracker = HandGestureTracker::new(8.0);
             let mut hits = Vec::new();
-            // Hold for 1.0s (8 frames at 8fps): should fire once around 0.4s (3 frames),
+            // Hold for 1.0s (8 frames at 8fps): should fire once around 0.4–0.5s (3–4 frames),
             // then cooldown (2.0s) suppresses further emissions within this window.
             for _ in 0..8 {
                 hits.extend(tracker.update(Some(pose)));
@@ -943,6 +959,62 @@ mod tests {
             assert_eq!(hits[0].event, *expected);
             assert!(hits[0].confidence >= 0.70);
         }
+    }
+
+    #[test]
+    fn finger_gun_recognizes_sideways_pistol_and_requires_half_second_hold() {
+        let cx = 0.5f32;
+        let cy = 0.5f32;
+        let s = 0.14f32;
+        let mut lm = [[0.0f32; 3]; 21];
+        // Sideways hand: wrist on the right, index pointing left, thumb pointing up,
+        // middle/ring/pinky curled toward the palm.
+        lm[0] = [cx + 0.6 * s, cy + 0.1 * s, 0.0];
+        lm[1] = [cx + 0.25 * s, cy - 0.15 * s, 0.0];
+        lm[2] = [cx + 0.10 * s, cy - 0.30 * s, 0.0];
+        lm[3] = [cx + 0.05 * s, cy - 0.65 * s, 0.0];
+        lm[4] = [cx + 0.05 * s, cy - 1.05 * s, 0.0];
+
+        // Index extended straight left.
+        lm[5] = [cx - 0.20 * s, cy - 0.10 * s, 0.0];
+        lm[6] = [cx - 0.65 * s, cy - 0.10 * s, 0.0];
+        lm[7] = [cx - 0.95 * s, cy - 0.10 * s, 0.0];
+        lm[8] = [cx - 1.25 * s, cy - 0.10 * s, 0.0];
+
+        // Middle, ring, pinky curled back toward wrist.
+        for (mcp, y_off) in [(9usize, 0.10f32), (13, 0.28), (17, 0.44)] {
+            lm[mcp] = [cx - 0.20 * s, cy + y_off * s, 0.0];
+            lm[mcp + 1] = [cx - 0.45 * s, cy + y_off * s, 0.0];
+            lm[mcp + 2] = [cx - 0.22 * s, cy + (y_off + 0.04) * s, 0.0];
+            lm[mcp + 3] = [cx - 0.02 * s, cy + (y_off + 0.04) * s, 0.0];
+        }
+
+        let pistol = HandPose {
+            landmarks: lm,
+            bbox: [0.3, 0.3, 0.7, 0.7],
+            confidence: 0.94,
+        };
+        assert_eq!(classify_static_pose(&pistol.landmarks), Some("finger_gun"));
+
+        // At 8 fps, 0.5s hold = 4 frames: frames 1..=3 must not fire, frame 4 fires.
+        let mut tracker = HandGestureTracker::new(8.0);
+        for frame in 1..=3 {
+            assert!(
+                tracker.update(Some(&pistol)).is_empty(),
+                "finger_gun fired too early on frame {frame}"
+            );
+        }
+        let hits = tracker.update(Some(&pistol));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "finger_gun");
+        assert_eq!(hits[0].event, "finger_gun");
+
+        // Distinct from pointing_up (tucked thumb).
+        let pointing = synthetic_hand(0.5, 0.5, true, false, false, false, "tucked");
+        assert_eq!(
+            classify_static_pose(&pointing.landmarks),
+            Some("pointing_up")
+        );
     }
 
     #[test]

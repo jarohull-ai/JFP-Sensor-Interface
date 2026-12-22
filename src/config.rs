@@ -368,14 +368,57 @@ min_confidence = 0.70
 cooldown_seconds = 3.0
 exec = ["omarchy-notification-send", "JFP Sensor", "Wave detected"]
 
-# Ready-to-enable examples (uncomment to activate):
+# Ready-to-enable Omarchy gesture examples (uncomment to activate):
 #
 # [[actions]]
-# name = "cover-lens-mute-or-lock"
+# name = "workspace-next"
+# label = "swipe_left"
+# event = "swipe_left"
+# cooldown_seconds = 1.5
+# exec = ["hyprctl", "dispatch", "workspace", "e+1"]
+#
+# [[actions]]
+# name = "workspace-prev"
+# label = "swipe_right"
+# event = "swipe_right"
+# cooldown_seconds = 1.5
+# exec = ["hyprctl", "dispatch", "workspace", "e-1"]
+#
+# [[actions]]
+# name = "volume-up"
+# label = "move_up"
+# event = "move_up"
+# cooldown_seconds = 1.2
+# exec = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
+#
+# [[actions]]
+# name = "volume-down"
+# label = "move_down"
+# event = "move_down"
+# cooldown_seconds = 1.2
+# exec = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]
+#
+# [[actions]]
+# name = "media-play-pause"
+# label = "open_palm"
+# event = "open_palm"
+# cooldown_seconds = 2.0
+# exec = ["playerctl", "play-pause"]
+#
+# [[actions]]
+# name = "cover-lens-lock"
 # label = "cover_lens"
 # event = "cover_lens"
 # cooldown_seconds = 5.0
-# exec = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]
+# exec = ["omarchy-lock-screen"]
+# # or toggle mic mute: exec = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]
+#
+# [[actions]]
+# name = "finger-gun-close-window"
+# label = "finger_gun"
+# event = "finger_gun"
+# cooldown_seconds = 3.0
+# exec = ["hyprctl", "dispatch", "killactive"]
 # # or lock screen: exec = ["omarchy-lock-screen"]
 #
 # [[actions]]

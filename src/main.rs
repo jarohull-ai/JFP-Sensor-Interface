@@ -171,6 +171,9 @@ struct RunArgs {
     /// Disable the ONNX hand gesture detector even if enabled in config.toml.
     #[arg(long = "no-hands")]
     no_hands: bool,
+    /// Enable [[actions]] rules even if disabled in config.toml.
+    #[arg(long, conflicts_with = "no_actions")]
+    actions: bool,
     /// Disable all [[actions]] rules even if enabled in config.toml.
     #[arg(long = "no-actions")]
     no_actions: bool,
@@ -612,7 +615,9 @@ fn resolve_run_settings(
     } else {
         cfg.sensor.hands.unwrap_or(false)
     };
-    let actions_enabled = if args.no_actions {
+    let actions_enabled = if args.actions {
+        true
+    } else if args.no_actions {
         false
     } else {
         cfg.sensor.actions_enabled.unwrap_or(false)
@@ -707,7 +712,9 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs, resolved: &Reso
     } else {
         command.arg("--no-hands");
     }
-    if !resolved.actions_enabled {
+    if resolved.actions_enabled {
+        command.arg("--actions");
+    } else {
         command.arg("--no-actions");
     }
 }

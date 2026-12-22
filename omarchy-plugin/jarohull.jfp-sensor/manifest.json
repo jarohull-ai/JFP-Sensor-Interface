@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "jarohull.jfp-sensor",
+  "name": "JFP Sensor",
+  "version": "1.0.0",
+  "author": "jarohull",
+  "description": "Local signed camera and hand-gesture sensor status and controls",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "JFP Sensor",
+    "description": "Local signed camera and hand-gesture sensor status and controls",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
