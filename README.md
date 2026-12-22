@@ -19,6 +19,14 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 | `src/main.rs` | CLI: `run`, `latest`, `watch`, `sense`, `demo` |
 | `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
+## Documentation
+
+- [`AGENTS.md`](AGENTS.md) — start here: working rules, invariants, verification commands for agents and contributors.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — modules, data flow, atom schema, proof-chain format, socket protocol.
+- [`docs/TECHNICAL-ASSESSMENT.md`](docs/TECHNICAL-ASSESSMENT.md) — code review findings (`SEC-*`, `OPS-*`, `COR-*`, `DOC-*`, `APP-*`), strengths, gaps, open questions.
+- [`docs/SECURITY.md`](docs/SECURITY.md) — trust model, known gaps, design rules.
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — phased task backlog with acceptance criteria.
+
 ## Quick start
 
 ```bash
@@ -157,3 +165,10 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 3. Pin the sensor public key in the agent config and sign periodic checkpoints of the proof chain.
 4. Multi-camera: ONVIF metadata ingest, camera health atoms, and shared site coordinates.
 5. Robot expansion later: add depth/3D payload and joint frame transforms on top of the same atom contract.
+
+## Licensing
+
+Dual-licensed, source-available:
+
+- **Non-commercial use is free** under the [PolyForm Noncommercial License 1.0.0](LICENSE) — personal projects, research, evaluation, education, non-profit/public institutions, and companies using it for non-commercial purposes.
+- **Commercial use requires a separate commercial license** from the copyright holder — see [COMMERCIAL.md](COMMERCIAL.md) for what counts as commercial and how to get in touch.

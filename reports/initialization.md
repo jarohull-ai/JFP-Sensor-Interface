@@ -1,3 +1,8 @@
+> **Status note (2026-12-22):** Historical initialization report. Signature
+> verification, key pinning status, and current limitations are documented in
+> [`docs/TECHNICAL-ASSESSMENT.md`](docs/TECHNICAL-ASSESSMENT.md) and
+> [`docs/SECURITY.md`](docs/SECURITY.md).
+
 # JFP-Sensor-Interface initialization report
 
 ## Verified sources

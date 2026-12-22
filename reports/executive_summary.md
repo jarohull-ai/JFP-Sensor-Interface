@@ -1,3 +1,10 @@
+> **Status note (2026-12-22):** This is an early historical report. The current
+> implementation, review findings, and roadmap live in
+> [`docs/TECHNICAL-ASSESSMENT.md`](docs/TECHNICAL-ASSESSMENT.md),
+> [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), and
+> [`docs/ROADMAP.md`](docs/ROADMAP.md). Some claims below (e.g. "Replayability")
+> are not implemented yet.
+
 # JFP-Sensor-Interface: Executive Summary
 
 ## 1. Problem (The Market Gap)

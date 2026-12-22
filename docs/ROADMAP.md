@@ -1,0 +1,90 @@
+# Roadmap & Task Backlog
+
+Working checklist for agents and contributors. Each task maps to a finding ID in [TECHNICAL-ASSESSMENT.md](./TECHNICAL-ASSESSMENT.md) (evidence, impact, fix direction) and to the trust rules in [SECURITY.md](./SECURITY.md).
+
+**How to use:**
+1. Pick the next unchecked task in the lowest incomplete phase (unless the owner prioritizes otherwise).
+2. Read the linked finding in `docs/TECHNICAL-ASSESSMENT.md` and the relevant section of `docs/ARCHITECTURE.md`.
+3. Write/update the failing test first where practical.
+4. Implement, run the verification commands from `AGENTS.md`.
+5. Update both this checklist (`[ ]` → `[x]`) and the finding status (with commit hash).
+
+Status: `[ ]` open · `[~]` in progress · `[x]` done.
+
+---
+
+## Phase 0 — Hardening (make "certified atom" true)
+
+| Status | Task | Finding | Acceptance (must be testable) | Likely files |
+|---|---|---|---|---|
+| [ ] | **T0.1** `--trusted-key` / trust config for `latest`, `sense`, `watch` | SEC-01 | Client configured with key K rejects atoms signed by any other key; test covers forged-key rejection; docs updated | `src/signing.rs`, `src/client.rs`, `src/daemon.rs`, `src/main.rs` |
+| [ ] | **T0.2** `jfp-sensor verify <log>` — recompute chain, check `counter`/`prev_hash`, verify atom signatures | SEC-02 | Detects edited line, removed middle line, broken counter, bad signature; non-zero exit; tests | `src/lib.rs` or new `src/verify.rs`, `src/main.rs` |
+| [ ] | **T0.3** Signed tip/checkpoint for proof chain | SEC-02 | Truncated suffix is detected when a checkpoint exists; format documented; tests | `src/lib.rs`, `src/signing.rs` |
+| [ ] | **T0.4** Fail-closed `ProofChain::new` on corrupt/unparseable tail | SEC-03 | Corrupt tail → error, no append; valid log resumes; test | `src/lib.rs` |
+| [ ] | **T0.5** Gate verifies signatures or is renamed/split (`JfpBox` vs `VerifiedGate`) | SEC-04 | `UniversalBridge` with forged signature is rejected; tests updated | `src/lib.rs`, `src/signing.rs`, `src/pipeline.rs` |
+| [ ] | **T0.6** `REQUIRE_E2E=1` hard-fails when model/clip/ffmpeg missing; CI job sets it | OPS-07 | Local default stays convenient; CI fails if e2e skipped | `tests/e2e.rs`, `src/detector.rs`, `tests/*`, `.github/workflows/` |
+| [ ] | **T0.7** Update or archive stale reports | DOC-01 | `reports/*` no longer contradict current code | `reports/executive_summary.md`, `reports/initialization.md` |
+| [ ] | **T0.8** Remove `Cargo.lock` from `.gitignore` (keep tracked) | DOC-02 | `.gitignore` clean; lockfile tracked | `.gitignore` |
+| [ ] | **T0.9** Decide vendored license policy (keep MIT vs relicense upstream + re-vendor) | DOC-04 | `COMMERCIAL.md` matches owner decision | `COMMERCIAL.md`, `vendor/` |
+| [ ] | **T0.10** `cargo fmt --all` once (exclude vendor if needed) + format check in CI | DOC-06 | `cargo fmt --all -- --check` exits 0 | `src/`, `tests/`, `rustfmt.toml`, CI |
+
+**Phase 0 exit criteria:** key pinning works, chain verifier + truncation detection exist, corrupt tail fails closed, gate cannot log forged atoms, CI exercises real e2e.
+
+---
+
+## Phase 1 — Product (event system)
+
+| Status | Task | Finding | Acceptance | Likely files |
+|---|---|---|---|---|
+| [ ] | **T1.1** Config file (TOML) for source, detector, thresholds, zones, retention | — | CLI flags override config; validated; example config; docs | new `src/config.rs`, `src/main.rs`, README |
+| [ ] | **T1.2** Zones + rules: `zone_enter`, `zone_exit`, `dwell`, `line_cross` | APP-01 | Synthetic clip + zone config emits events with zone id and timestamps; edge-case tests | new `src/zones.rs`/`src/rules.rs`, `src/pipeline.rs`, `src/lib.rs` |
+| [ ] | **T1.3** Event state machine: `appear` / throttled `track_update` / `disappear`, min duration, hysteresis | APP-02, COR-06 | Stationary person → one appear + one disappear; flicker suppressed; tests | `src/tracker.rs`, `src/pipeline.rs` |
+| [ ] | **T1.4** Opt-in evidence snapshot (JPEG + hash, TTL, lookup by `atom_id`) | APP-03 | Disabled by default; snapshot verifies against stored hash; expires; tests; SECURITY.md updated | new `src/snapshots.rs`, `src/pipeline.rs`, `src/daemon.rs`, `src/main.rs` |
+| [ ] | **T1.5** RTSP reconnect with backoff + timeouts | OPS-03 | Simulated drop reconnects and resumes atoms; clean shutdown | `src/capture.rs`, `src/pipeline.rs` |
+| [ ] | **T1.6** Source PTS timestamps (carry media time + receive time) | COR-01 | File playback atoms carry monotonically increasing media timestamps; tests | `src/capture.rs`, `src/lib.rs` |
+| [ ] | **T1.7** Numeric camera detection; prefer capture-capable V4L2 nodes | COR-02 | Unit test with fake names; docs | `src/capture.rs` |
+| [ ] | **T1.8** Confidence calibration / per-class thresholds; noise field honest or removed | COR-03, COR-04 | Calibration note; thresholds configurable; no hardcoded mismatch | `src/detector.rs`, `src/pipeline.rs`, docs |
+| [ ] | **T1.9** Bounded `watch` queues + subscriber disconnect policy | OPS-01 | Non-reading subscriber cannot grow sensor memory; test | `src/daemon.rs` |
+| [ ] | **T1.10** Connection cap + idle timeouts on socket | OPS-02 | Excess connections rejected; test | `src/daemon.rs` |
+| [ ] | **T1.11** SIGTERM/SIGINT graceful shutdown (remove socket, kill ffmpeg) | OPS-05 | Signal exits 0, no orphan ffmpeg, socket removed; test/manual check | `src/main.rs`, `src/pipeline.rs`, `src/daemon.rs`, `src/capture.rs` |
+| [ ] | **T1.12** Move socket default to `$XDG_RUNTIME_DIR`; consider peer creds | SEC-06 | New default path; mode 0600; docs; test | `src/daemon.rs`, `src/main.rs`, README, SKILL.md |
+| [ ] | **T1.13** RTSP credential handling: warn/redact; avoid argv exposure where feasible | SEC-05 | Password absent from `ps` or documented mitigation; redaction test | `src/capture.rs` |
+| [ ] | **T1.14** Proof log mode `0600` | SEC-08 | New file mode is 0600; test | `src/lib.rs` / vendor logger option |
+
+---
+
+## Phase 2 — Scale & quality
+
+| Status | Task | Finding | Acceptance | Likely files |
+|---|---|---|---|---|
+| [ ] | **T2.1** Camera health atoms: frozen stream, covered lens, FPS drop, reconnect/recovery | APP-04 | Synthetic frozen/dark frames emit health events; documented payload | `src/capture.rs`, `src/pipeline.rs`, `src/lib.rs` |
+| [ ] | **T2.2** Multi-camera aggregator (one hub, camera registry, shared timebase) | APP-07 | Two cameras on one socket with filters; one camera failure isolated | new crate/module, `src/daemon.rs`, README |
+| [ ] | **T2.3** Custom ONNX models: label loading (sidecar/metadata), input shape config | APP-08, COR-09 | Custom N-class model produces correct labels; test | `src/detector.rs`, `src/pipeline.rs`, docs |
+| [ ] | **T2.4** Tracker upgrade (Kalman/ByteTrack-style, class-aware, ID persistence option) | COR-05 | Crossing test keeps identities; behavior documented | `src/tracker.rs` |
+| [ ] | **T2.5** Versioned atom schema + migration/verifier support | COR-08 | Old/new logs parse; version field documented | `src/lib.rs`, verifier, docs |
+| [ ] | **T2.6** Metrics/health endpoint + structured logs | OPS-04 | Counters exposed without debugger; fields documented | `src/pipeline.rs`, `src/daemon.rs`, `src/main.rs` |
+| [ ] | **T2.7** Proof log rotation + retention + batch fsync option | OPS-06 | Rotation preserves chain; verifier follows; configurable retention | `src/lib.rs`, verifier, config |
+| [ ] | **T2.8** `latest` truncation flag + consistent camera filter semantics | COR-07 | Response says truncated; filter tests; docs | `src/daemon.rs`, `src/client.rs` |
+| [ ] | **T2.9** Require explicit subcommand (no implicit `demo`) | COR-10 | Bare binary shows help, non-zero exit, no files written | `src/main.rs` |
+| [ ] | **T2.10** Key rotation / revocation procedure | SEC-07 | Documented; verifier honors revoked/retired keys; test | `src/signing.rs`, config, docs |
+| [ ] | **T2.11** Vendor drift check (CI or script) | DOC-05 | Drift vs pinned upstream reported | `scripts/`, CI |
+
+---
+
+## Phase 3 — Ecosystem
+
+| Status | Task | Finding | Acceptance | Likely files |
+|---|---|---|---|---|
+| [ ] | **T3.1** Audio pipeline → `SonicPayload` atoms | APP-05 | Generated tone yields correct dominant frequency atom; e2e | new `src/audio.rs`, `src/pipeline.rs` |
+| [ ] | **T3.2** Sensor fusion adapter(s) (file, MQTT, HTTP, PIR/door) | APP-06 | Non-camera source produces signed atoms through hub; docs | adapters, `src/lib.rs` |
+| [ ] | **T3.3** Replay from verified proof log | APP-09 | Replay reproduces atoms in order; tampered log rejected | new code in `src/main.rs`/`src/lib.rs` |
+| [ ] | **T3.4** Integration examples/recipes (presence, zone alert, occupancy, robot obstacle) | APP-10 | `examples/` with runnable consumer scripts + docs | `examples/`, README |
+| [ ] | **T3.5** Publish `jfp-contract` / `jfp-paradox-core` or formalize vendoring | DOC-05 | Fresh clone + publish story documented | `Cargo.toml`, docs |
+
+---
+
+## Backlog notes
+
+- **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 (commercial contact details, vendor license policy, snapshots vs atoms-only, target user laptop vs CCTV fleet).
+- **Non-goals for v0.x:** cloud/network transmission of atoms, face recognition/identity, GPU dependency, GUI. Revisit only on explicit owner request.
+- **Documentation rule:** new findings get a new ID in §5 of the assessment, and a matching task here; do not silently change semantics documented in `ARCHITECTURE.md` or `SECURITY.md`.
