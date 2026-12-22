@@ -1,7 +1,8 @@
-# Technical Assessment — JFP-Sensor-Interface v0.1.0
+# Technical Assessment — JFP-Sensor-Interface (v0.1.0 code / current v0.2.0)
 
-**Reviewed commit:** `1120b0c` (branch `main`)
+**Reviewed commit:** `1120b0c` (branch `main`, code version `v0.1.0`)
 **Review date:** 2026-12-22
+**License note:** the reviewed code is unchanged in `v0.2.0`; the license transition happened at commit `c68ffb3` (see [`LICENSE-HISTORY.md`](../LICENSE-HISTORY.md)).
 **Reviewer:** AI code review (full source read + `cargo test --all-targets`)
 **Scope:** entire working tree (`src/`, `tests/`, `vendor/`, `.agents/skills/`, README, reports). Not reviewed: live camera hardware (no `/dev/video*` on the review machine), live RTSP streams, long-running stability.
 
@@ -271,7 +272,7 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 
 #### DOC-03 — License was MIT in metadata with no LICENSE file (FIXED)
 - **Where:** `Cargo.toml`, root `LICENSE`, `COMMERCIAL.md`, `NOTICE`, per-file headers in `src/` and `tests/`.
-- **Resolution:** root `LICENSE` = PolyForm Noncommercial 1.0.0 with `Required Notice` incl. contact (<jarohull@gmail.com>); commercial licensing and standard protective terms in `COMMERCIAL.md`; `Cargo.toml` uses `license-file = "LICENSE"`; `NOTICE` + per-file headers establish ownership; README has a Licensing section. Vendored crates keep their MIT headers (see DOC-04).
+- **Resolution:** root `LICENSE` = PolyForm Noncommercial 1.0.0 with `Required Notice` incl. contact (<jarohull@gmail.com>); commercial licensing and standard protective terms in `COMMERCIAL.md`; `Cargo.toml` uses `license-file = "LICENSE"`; `NOTICE` + per-file headers establish ownership; README has a Licensing section. Version boundary (`v0.1.0` up to `1120b0c` MIT for pre-transition copies; `v0.2.0` from `c68ffb3` PolyForm NC) documented in `LICENSE-HISTORY.md`. Vendored crates keep their MIT headers (see DOC-04).
 
 #### DOC-04 — Vendored crates carry MIT headers (DECIDED — keep MIT)
 - **Where:** `vendor/jfp-contract`, `vendor/jfp-paradox-core` sources and manifests say MIT; upstream `jarohull-ai/jfp-paradox` is public under MIT.

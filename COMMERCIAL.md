@@ -11,6 +11,8 @@ This file explains the policy in plain language. It is **not legal advice** and 
 
 Copyright holder: **Jaro Hull** — <jarohull@gmail.com> — [github.com/jarohull-ai](https://github.com/jarohull-ai)
 
+> **Version boundary:** from `v0.2.0` (commit `c68ffb3`, 2026-12-22) this repository is licensed under PolyForm Noncommercial 1.0.0 + commercial license. The earlier `v0.1.0` (up to commit `1120b0c`) was published under MIT **only for copies obtained before the transition** — see [LICENSE-HISTORY.md](./LICENSE-HISTORY.md). Vendored crates remain MIT.
+
 ## What is free (non-commercial)
 
 Under PolyForm Noncommercial 1.0.0 you may use, copy, modify, and distribute the software for **non-commercial purposes**, including:

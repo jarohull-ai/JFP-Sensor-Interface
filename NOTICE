@@ -9,5 +9,9 @@ Required Notice: Copyright (c) 2026 Jaro Hull (jarohull@gmail.com, https://githu
 Commercial use requires a separate written commercial license from the
 copyright holder — see COMMERCIAL.md (contact: jarohull@gmail.com).
 
+License history / version boundary: see LICENSE-HISTORY.md (v0.1.0 up to
+commit 1120b0c was MIT for copies obtained before the 2026-12-22 transition;
+v0.2.0 from commit c68ffb3 onward is PolyForm Noncommercial 1.0.0).
+
 Vendored components under vendor/ are distributed under the MIT License as
 stated in their own files.

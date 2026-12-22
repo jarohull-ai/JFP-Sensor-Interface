@@ -172,3 +172,4 @@ Dual-licensed, source-available:
 
 - **Non-commercial use is free** under the [PolyForm Noncommercial License 1.0.0](LICENSE) — personal projects, research, evaluation, education, non-profit/public institutions, and companies using it for non-commercial purposes.
 - **Commercial use requires a separate written commercial license** from the copyright holder — e-mail <jarohull@gmail.com>, see [COMMERCIAL.md](COMMERCIAL.md) for what counts as commercial and standard terms.
+- **Version boundary:** this applies from `v0.2.0` (commit `c68ffb3`, 2026-12-22). The earlier `v0.1.0` (up to commit `1120b0c`) was MIT-licensed only for copies obtained before the transition — see [LICENSE-HISTORY.md](LICENSE-HISTORY.md). Vendored crates in `vendor/` remain MIT.
