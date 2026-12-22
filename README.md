@@ -1,5 +1,9 @@
 # JFP-Sensor-Interface
 
+<p align="center">
+  <img src="assets/powered-by-jfp.png" alt="Powered by JFP" width="360">
+</p>
+
 Camera → signed typed atoms → agent. A simple vertical slice for a laptop or desktop PC: `ffmpeg` reads frames from a camera, RTSP stream, or video file; a detector (YOLOv8n ONNX or a model-free motion fallback) finds objects; a tracker keeps track IDs stable; every detection becomes a JFP atom signed with Ed25519, gated by confidence, logged to a SHA-256 proof chain, and served to a local agent over a Unix socket.
 
 The agent never receives pixels. It receives atoms: what, where, when, from which camera, with what confidence, and a pointer to the frame hash.
@@ -18,7 +22,9 @@ The agent never receives pixels. It receives atoms: what, where, when, from whic
 | `src/setup.rs` | First-run bootstrap: data directory, model lookup/download with SHA-256, agent skill install, ffmpeg check |
 | `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
 | `src/client.rs` | Signed-atom client: queries the sensor and verifies every Ed25519 signature, rejecting the whole batch on failure |
-| `src/main.rs` | CLI: `setup`, `start`, `stop`, `status`, `run`, `latest`, `watch`, `sense`, `demo`; bare `jfp-sensor` starts the camera sensor |
+| `src/mcp.rs` | Read-only MCP server over stdio (`sensor_sense`, `sensor_status`) exposing verified atoms to MCP clients |
+| `src/main.rs` | CLI: `setup`, `start`, `stop`, `status`, `run`, `latest`, `watch`, `sense`, `mcp`, `demo`; bare `jfp-sensor` starts the camera sensor |
+| `assets/` | Project badge used in the README |
 | `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
 ## Documentation
@@ -149,6 +155,25 @@ jfp-sensor latest --seconds 5 --format json
 jfp-sensor latest --seconds 5 --format jfp
 ```
 
+### Use from an MCP client
+
+`jfp-sensor mcp` runs a read-only Model Context Protocol server over stdio (newline-delimited JSON-RPC 2.0). It exposes two tools: `sensor_sense` (query recent verified atoms with optional `seconds`, `label`, `camera`, `min_confidence`) and `sensor_status`. It never returns pixels and never starts, stops, or reconfigures the camera; start the sensor separately with `jfp-sensor start`.
+
+Example client config (Claude Desktop / Codex / Cursor style):
+
+```json
+{
+  "mcpServers": {
+    "jfp-sensor": {
+      "command": "jfp-sensor",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Pass `--socket /path/to/sensor.sock` if the sensor uses a non-default socket. Stdout is reserved for protocol messages; diagnostics go to stderr.
+
 From a source checkout without `cargo install`, prefix the same commands with `cargo run --release --`.
 
 Example `--format text` line:
@@ -193,7 +218,8 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 - First-run bootstrap (`src/setup.rs`): bare `jfp-sensor` starts the camera, resolves the model (`./models/`, data dir, or one-time SHA-256-verified download) with a motion fallback, and `jfp-sensor setup` checks ffmpeg/camera and installs the agent skill. The binary is now `jfp-sensor` (no more `jfp-sensor-interface` mismatch).
 - Background controls: `start` / `stop` / `status` manage a background sensor with a pid/socket state file and log in the data directory; `SIGINT`/`SIGTERM` stop the pipeline cleanly (socket removed, no orphan `ffmpeg`).
 - Wave attention: `src/gesture.rs` emits signed `wave` atoms (motion-oscillation heuristic, no extra model); enabled by default, disable with `--no-gestures`; agent queries `sense --label wave` or `watch --label wave`. Numbered camera detection sorts `/dev/videoN` numerically.
-- 28 tests total (24 unit + 2 signed-client tests + 2 end-to-end). The e2e tests run the pipeline on `testdata/bus.mp4` (YOLO, signatures, resumed chain, `bus`/`person` labels) and on a synthetic oscillating clip (motion detector + `wave` atom), and skip when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
+- 35 tests total (30 unit + 2 signed-client tests + 2 end-to-end + 1 MCP stdio test). The e2e tests run the pipeline on `testdata/bus.mp4` (YOLO, signatures, resumed chain, `bus`/`person` labels) and on a synthetic oscillating clip (motion detector + `wave` atom), and skip when `testdata/bus.mp4`, `models/yolov8n.onnx`, or `ffmpeg` are missing.
+- Read-only MCP server (`jfp-sensor mcp`): stdio JSON-RPC 2.0, `sensor_sense` and `sensor_status` tools, no new dependencies, no camera control, no pixels.
 - `jfp-sensor-sense` agent skill lives in `.agents/skills/jfp-sensor-sense/SKILL.md`; `jfp-sensor setup` installs it into `~/.agents/skills/` and links it into existing harness directories (`~/.claude/skills/`, `~/.codex/skills/`, `~/.hermes/skills/`).
 - `latest`, `sense`, and `watch` all verify each atom's Ed25519 signature before printing; a bad signature fails the `latest`/`sense` query and is dropped by `watch`.
 

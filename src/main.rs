@@ -8,9 +8,7 @@ use jfp_sensor_interface::capture::detect_camera;
 use jfp_sensor_interface::daemon::{watch_atoms, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::setup;
-use jfp_sensor_interface::{
-    Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,
-};
+use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, JfpBox, ProofChain, SpatialPayload};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
@@ -45,6 +43,8 @@ enum Command {
     Watch(WatchArgs),
     /// Query the sensor, verify every signature, then print recent atoms.
     Sense(SenseArgs),
+    /// Run a read-only MCP (Model Context Protocol) server over stdio.
+    Mcp(McpArgs),
     /// Original dummy atom demo (no camera).
     Demo,
 }
@@ -186,6 +186,13 @@ struct SenseArgs {
     format: OutputFormat,
 }
 
+#[derive(Args)]
+struct McpArgs {
+    /// Sensor Unix socket to query.
+    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
+    socket: PathBuf,
+}
+
 /// Install SIGINT/SIGTERM handlers that request a clean pipeline stop.
 fn install_signal_handlers() {
     extern "C" fn handle_signal(_signum: i32) {
@@ -295,6 +302,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             print_atoms(&atoms, args.format)?;
             Ok(())
         }
+        Command::Mcp(args) => {
+            jfp_sensor_interface::mcp::serve(args.socket)?;
+            Ok(())
+        }
     }
 }
 
@@ -328,32 +339,7 @@ fn print_atoms(atoms: &[Atom], format: OutputFormat) -> Result<(), String> {
         }
         OutputFormat::Text => {
             for atom in atoms {
-                let line = match &atom.payload {
-                    AtomPayload::Vision(vision) => format!(
-                        "{} {} {} {} track={} conf={:.2} bbox=[{:.3},{:.3},{:.3},{:.3}] frame={} atom={}",
-                        atom.timestamp.to_rfc3339(),
-                        vision.camera_id,
-                        vision.label,
-                        vision.event,
-                        vision.track_id,
-                        atom.metadata.confidence,
-                        vision.bbox[0],
-                        vision.bbox[1],
-                        vision.bbox[2],
-                        vision.bbox[3],
-                        vision.frame_id,
-                        atom.atom_id
-                    ),
-                    other => format!(
-                        "{} {} {} conf={:.2} atom={}",
-                        atom.timestamp.to_rfc3339(),
-                        atom.metadata.source_id,
-                        other.label(),
-                        atom.metadata.confidence,
-                        atom.atom_id
-                    ),
-                };
-                emit_line(&line);
+                emit_line(&jfp_sensor_interface::mcp::format_atom_text(atom));
             }
             Ok(())
         }

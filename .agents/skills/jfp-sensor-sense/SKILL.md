@@ -67,6 +67,16 @@ The sensor runs a lightweight motion heuristic by default (capture at 8 fps, det
 - Every atom carries an Ed25519 signature in `auth.signature` with `auth.key_id` = public key hex.
 - `latest` and `sense` reject the whole batch if any signature fails. `watch` drops unverified atoms.
 
+## MCP client
+
+If the agent harness speaks MCP, run the read-only stdio server instead of shelling out:
+
+```bash
+jfp-sensor mcp
+```
+
+Tools: `sensor_sense` (`seconds`, `label`, `camera`, `min_confidence`; returns verified atom lines, never pixels) and `sensor_status`. The MCP server cannot start, stop, or reconfigure the camera — the user still starts it with `jfp-sensor start`.
+
 ## Notes
 
 - Single camera per process; one process = one socket. Many agents can subscribe via `watch`.

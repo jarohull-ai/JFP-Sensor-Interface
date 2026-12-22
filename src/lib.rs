@@ -15,6 +15,7 @@ pub mod client;
 pub mod daemon;
 pub mod detector;
 pub mod gesture;
+pub mod mcp;
 pub mod pipeline;
 pub mod setup;
 pub mod signing;
