@@ -30,9 +30,11 @@ const HAND_CONF_THRESHOLD: f32 = 0.55;
 
 const STATIC_HOLD_SECONDS: f32 = 0.40;
 const STATIC_COOLDOWN_SECONDS: f32 = 2.0;
+const STATIC_MAX_STEP: f32 = 0.05;
+const CROSS_GUARD_SECONDS: f32 = 0.50;
 
-const DIR_WINDOW_SECONDS: f32 = 0.60;
-const DIR_GAP_SECONDS: f32 = 0.35;
+const DIR_WINDOW_SECONDS: f32 = 0.75;
+const DIR_GAP_SECONDS: f32 = 0.40;
 const DIR_COOLDOWN_SECONDS: f32 = 1.5;
 const DIR_MIN_SAMPLES: usize = 3;
 const DIR_MIN_SPAN: f32 = 0.16;
@@ -117,14 +119,33 @@ impl HandGestureTracker {
         // 1. Directional tracking on the detected palm center (average of wrist
         //    and finger MCP joints: 0, 5, 9, 13, 17).
         let center = palm_center(&hand.landmarks);
-        if let Some(dir_gesture) = self.update_directional(center, hand) {
+        let moving_fast = self.trail.back().is_some_and(|prev| {
+            let dx = center[0] - prev.x;
+            let dy = center[1] - prev.y;
+            (dx * dx + dy * dy).sqrt() > STATIC_MAX_STEP
+        });
+        let static_guard_active = self.last_static_emit.is_some_and(|last| {
+            self.frame_index.saturating_sub(last) < self.frames(CROSS_GUARD_SECONDS)
+        });
+        if static_guard_active {
+            self.trail.clear();
+        } else if let Some(dir_gesture) = self.update_directional(center, hand) {
             self.current_pose = None;
             self.pose_frames = 0;
             emitted.push(dir_gesture);
             return emitted;
         }
 
-        // 2. Static pose classification with hold duration + cooldown.
+        // 2. Static pose classification with hold duration + cooldown + directional guard.
+        let dir_guard_active = self.last_dir_emit.is_some_and(|last| {
+            self.frame_index.saturating_sub(last) < self.frames(CROSS_GUARD_SECONDS)
+        });
+        if dir_guard_active || moving_fast {
+            self.current_pose = None;
+            self.pose_frames = 0;
+            return emitted;
+        }
+
         if let Some(pose) = classify_static_pose(&hand.landmarks) {
             if self.current_pose == Some(pose) {
                 self.pose_frames += 1;
@@ -148,6 +169,7 @@ impl HandGestureTracker {
                 self.last_static_emit = Some(self.frame_index);
                 self.last_static_pose = Some(pose);
                 self.pose_frames = 0;
+                self.trail.clear();
                 emitted.push(GestureDetection {
                     label: pose,
                     event: pose,
@@ -286,7 +308,7 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
         && middle_ext
         && ring_curled
         && pinky_curled
-        && dist2d(lm[8], lm[12]) >= palm_size * 0.12
+        && dist2d(lm[8], lm[12]) >= palm_size * 0.10
     {
         return Some("victory");
     }
@@ -295,7 +317,7 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
     if index_ext && middle_curled && ring_curled && pinky_curled {
         let idx_dy = lm[5][1] - lm[8][1]; // positive when tip is above MCP
         let idx_dx = (lm[8][0] - lm[5][0]).abs();
-        if idx_dy > palm_size * 0.30 && idx_dy > idx_dx {
+        if idx_dy > palm_size * 0.25 && idx_dy > idx_dx * 0.8 {
             return Some("pointing_up");
         }
     }
@@ -358,12 +380,15 @@ fn finger_extended(lm: &[Landmark; 21], mcp: usize, pip: usize, tip: usize) -> b
 }
 
 fn finger_curled(lm: &[Landmark; 21], mcp: usize, pip: usize, tip: usize) -> bool {
+    if finger_extended(lm, mcp, pip, tip) {
+        return false;
+    }
     let wrist = lm[0];
     let tip_wrist = dist2d(lm[tip], wrist);
     let pip_wrist = dist2d(lm[pip], wrist);
     let tip_mcp = dist2d(lm[tip], lm[mcp]);
     let pip_mcp = dist2d(lm[pip], lm[mcp]);
-    tip_wrist < pip_wrist * 1.08 || tip_mcp < pip_mcp * 1.12
+    tip_wrist < pip_wrist * 1.15 || tip_mcp < pip_mcp * 1.20
 }
 
 fn thumb_extended(lm: &[Landmark; 21], palm_size: f32) -> bool {
@@ -978,5 +1003,35 @@ mod tests {
             let hits = jitter_tracker.update(Some(&pose));
             assert!(hits.is_empty(), "jitter step {i} emitted {hits:?}");
         }
+    }
+
+    #[test]
+    fn cross_guard_prevents_back_to_back_static_and_directional_fire() {
+        // At 4 fps: hold_frames = 2 (0.5s), cross_guard = 2 frames (0.5s).
+        let mut tracker = HandGestureTracker::new(4.0);
+        let thumbs_down = synthetic_hand(0.5, 0.5, false, false, false, false, "down");
+        assert!(tracker.update(Some(&thumbs_down)).is_empty());
+        let first = tracker.update(Some(&thumbs_down));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].label, "thumbs_down");
+
+        // Immediately dropping the hand downward within 0.5s guard must NOT fire move_down.
+        let drop1 = synthetic_hand(0.5, 0.62, false, false, false, false, "down");
+        let drop2 = synthetic_hand(0.5, 0.78, false, false, false, false, "down");
+        assert!(tracker.update(Some(&drop1)).is_empty());
+        assert!(tracker.update(Some(&drop2)).is_empty());
+
+        // Directional swipe at 4 fps still works cleanly when not guarded.
+        let mut swipe_tracker = HandGestureTracker::new(4.0);
+        let mut hits = Vec::new();
+        for x in [0.25f32, 0.40, 0.55] {
+            let pose = synthetic_hand(x, 0.5, true, true, true, true, "open");
+            hits.extend(swipe_tracker.update(Some(&pose)));
+        }
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "swipe_right");
+        // Holding open_palm immediately after swipe within 0.5s guard must NOT emit open_palm yet.
+        let steady = synthetic_hand(0.55, 0.5, true, true, true, true, "open");
+        assert!(swipe_tracker.update(Some(&steady)).is_empty());
     }
 }

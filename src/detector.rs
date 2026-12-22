@@ -143,6 +143,8 @@ impl YoloDetector {
         let environment = ort_environment()?;
         let session = ort::session::Session::builder(environment)
             .map_err(|error| format!("cannot create ONNX session builder: {error}"))?
+            .with_intra_threads(2)
+            .map_err(|error| format!("cannot configure YOLO ONNX threads: {error}"))?
             .commit_from_file(model_path)
             .map_err(|error| format!("cannot load model {}: {error}", model_path.display()))?;
         Ok(Self {

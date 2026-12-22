@@ -39,6 +39,7 @@ pub fn stop_requested() -> bool {
 /// runs at the configured `--fps` (every Nth frame), while the gesture
 /// heuristic needs enough temporal samples to see left-right oscillation.
 pub const GESTURE_CAPTURE_FPS: f32 = 8.0;
+pub const HANDS_TARGET_FPS: f32 = 4.0;
 pub const GESTURE_MODEL_ID: &str = "motion-gesture@v1";
 
 #[derive(Clone, Debug)]
@@ -159,12 +160,16 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     };
     let model_id = detector.model_id();
 
-    let capture_fps = if config.gestures || config.hands {
+    let capture_fps = if config.gestures {
         config.fps.max(GESTURE_CAPTURE_FPS)
+    } else if config.hands {
+        config.fps.max(HANDS_TARGET_FPS)
     } else {
         config.fps
     };
     let detection_stride = (capture_fps / config.fps).round().max(1.0) as u64;
+    let hands_stride = (capture_fps / HANDS_TARGET_FPS).round().max(1.0) as u64;
+    let hands_fps = capture_fps / hands_stride as f32;
 
     let mut capture = Capture::open(&CaptureConfig {
         source: config.source.clone(),
@@ -179,7 +184,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
     let mut hand_detector = if config.hands {
         match &config.hand_models {
-            Some((palm, handpose)) => match HandGestureDetector::new(palm, handpose, capture_fps) {
+            Some((palm, handpose)) => match HandGestureDetector::new(palm, handpose, hands_fps) {
                 Ok(det) => Some(det),
                 Err(error) => {
                     eprintln!(
@@ -278,40 +283,43 @@ pub fn run(config: RunConfig) -> Result<(), String> {
             }
         }
 
-        if let Some(detector) = hand_detector.as_mut() {
-            match detector.update(&frame) {
-                Ok(hand_gestures) => {
-                    for gesture in hand_gestures {
-                        let payload = VisionPayload {
-                            camera_id: config.camera_id.clone(),
-                            frame_id: frame_id.clone(),
-                            frame_sha256: frame_sha256.clone(),
-                            track_id: 0,
-                            event: gesture.event.to_string(),
-                            label: gesture.label.to_string(),
-                            bbox: gesture.bbox,
-                            raw_score: gesture.confidence,
-                            detector_model: HANDS_MODEL_ID.to_string(),
-                        };
-                        process_vision(
-                            payload,
-                            frame.capture_ts,
-                            gesture.confidence,
-                            &source_id,
-                            &key,
-                            config.min_confidence,
-                            &config.thresholds,
-                            &mut chain,
-                            hub.as_ref(),
-                            &mut action_runner,
-                            config.emit_stdout,
-                            &mut atoms,
-                            &mut skipped,
-                        )?;
+        let run_hands = (frames - 1) % hands_stride == 0;
+        if run_hands {
+            if let Some(detector) = hand_detector.as_mut() {
+                match detector.update(&frame) {
+                    Ok(hand_gestures) => {
+                        for gesture in hand_gestures {
+                            let payload = VisionPayload {
+                                camera_id: config.camera_id.clone(),
+                                frame_id: frame_id.clone(),
+                                frame_sha256: frame_sha256.clone(),
+                                track_id: 0,
+                                event: gesture.event.to_string(),
+                                label: gesture.label.to_string(),
+                                bbox: gesture.bbox,
+                                raw_score: gesture.confidence,
+                                detector_model: HANDS_MODEL_ID.to_string(),
+                            };
+                            process_vision(
+                                payload,
+                                frame.capture_ts,
+                                gesture.confidence,
+                                &source_id,
+                                &key,
+                                config.min_confidence,
+                                &config.thresholds,
+                                &mut chain,
+                                hub.as_ref(),
+                                &mut action_runner,
+                                config.emit_stdout,
+                                &mut atoms,
+                                &mut skipped,
+                            )?;
+                        }
                     }
-                }
-                Err(error) => {
-                    eprintln!("jfp-sensor: hand inference error: {error}");
+                    Err(error) => {
+                        eprintln!("jfp-sensor: hand inference error: {error}");
+                    }
                 }
             }
         }
