@@ -1,6 +1,15 @@
 # JFP-Sensor-Interface
 
 <p align="center">
+  <a href="https://github.com/jarohull-ai/JFP-Sensor-Interface/actions/workflows/ci.yml"><img src="https://github.com/jarohull-ai/JFP-Sensor-Interface/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/tests-35%20passing-brightgreen" alt="Tests: 35 passing">
+  <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust 2021">
+  <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="License: PolyForm Noncommercial 1.0.0">
+  <img src="https://img.shields.io/badge/MCP-stdio-purple" alt="MCP stdio">
+  <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Platform: Linux">
+</p>
+
+<p align="center">
   <img src="assets/powered-by-jfp.png" alt="Powered by JFP" width="360">
 </p>
 
