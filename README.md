@@ -171,4 +171,4 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 Dual-licensed, source-available:
 
 - **Non-commercial use is free** under the [PolyForm Noncommercial License 1.0.0](LICENSE) — personal projects, research, evaluation, education, non-profit/public institutions, and companies using it for non-commercial purposes.
-- **Commercial use requires a separate commercial license** from the copyright holder — see [COMMERCIAL.md](COMMERCIAL.md) for what counts as commercial and how to get in touch.
+- **Commercial use requires a separate written commercial license** from the copyright holder — e-mail <jarohull@gmail.com>, see [COMMERCIAL.md](COMMERCIAL.md) for what counts as commercial and standard terms.

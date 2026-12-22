@@ -25,7 +25,7 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T0.6** `REQUIRE_E2E=1` hard-fails when model/clip/ffmpeg missing; CI job sets it | OPS-07 | Local default stays convenient; CI fails if e2e skipped | `tests/e2e.rs`, `src/detector.rs`, `tests/*`, `.github/workflows/` |
 | [ ] | **T0.7** Update or archive stale reports | DOC-01 | `reports/*` no longer contradict current code | `reports/executive_summary.md`, `reports/initialization.md` |
 | [ ] | **T0.8** Remove `Cargo.lock` from `.gitignore` (keep tracked) | DOC-02 | `.gitignore` clean; lockfile tracked | `.gitignore` |
-| [ ] | **T0.9** Decide vendored license policy (keep MIT vs relicense upstream + re-vendor) | DOC-04 | `COMMERCIAL.md` matches owner decision | `COMMERCIAL.md`, `vendor/` |
+| [x] | **T0.9** Decide vendored license policy (keep MIT vs relicense upstream + re-vendor) | DOC-04 | `COMMERCIAL.md` matches owner decision | `COMMERCIAL.md`, `vendor/` — decision 2026-12-22: keep vendor MIT, root code PolyForm NC, documented in `NOTICE` |
 | [ ] | **T0.10** `cargo fmt --all` once (exclude vendor if needed) + format check in CI | DOC-06 | `cargo fmt --all -- --check` exits 0 | `src/`, `tests/`, `rustfmt.toml`, CI |
 
 **Phase 0 exit criteria:** key pinning works, chain verifier + truncation detection exist, corrupt tail fails closed, gate cannot log forged atoms, CI exercises real e2e.
@@ -85,6 +85,6 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 ## Backlog notes
 
-- **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 (commercial contact details, vendor license policy, snapshots vs atoms-only, target user laptop vs CCTV fleet).
+- **Owner decisions pending** — see "Open questions" in `docs/TECHNICAL-ASSESSMENT.md` §8 (snapshots vs atoms-only, target user laptop vs CCTV fleet). License contact and vendor policy are resolved (2026-12-22).
 - **Non-goals for v0.x:** cloud/network transmission of atoms, face recognition/identity, GPU dependency, GUI. Revisit only on explicit owner request.
 - **Documentation rule:** new findings get a new ID in §5 of the assessment, and a matching task here; do not silently change semantics documented in `ARCHITECTURE.md` or `SECURITY.md`.

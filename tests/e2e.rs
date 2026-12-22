@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Jaro Hull (jarohull@gmail.com). All rights reserved.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+// Commercial use requires a separate written commercial license (see COMMERCIAL.md).
+
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::signing::verify_atom_signature;
 use jfp_sensor_interface::Atom;

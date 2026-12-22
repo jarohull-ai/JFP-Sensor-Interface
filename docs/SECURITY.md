@@ -73,7 +73,7 @@ The README "Known limits" list is consistent with this table; this document adds
 
 ## Reporting a vulnerability
 
-This is a personal open-source project; there is no bug bounty or SLA. Report security issues privately via GitHub to [@jarohull-ai](https://github.com/jarohull-ai) (do not open a public issue with exploit details for an unfixed vulnerability), or open a minimal public issue if the report is not sensitive. Non-security bugs and commercial licensing questions: see [COMMERCIAL.md](../COMMERCIAL.md) or the issue tracker.
+This is a personal open-source project; there is no bug bounty or SLA. Report security issues privately by e-mail to <jarohull@gmail.com> or via GitHub to [@jarohull-ai](https://github.com/jarohull-ai). Do not open a public issue with exploit details for an unfixed vulnerability. Open a minimal public issue only if the report is not sensitive. Non-security bugs and commercial licensing questions: see [COMMERCIAL.md](../COMMERCIAL.md) or the issue tracker.
 
 ## Security checklist for reviews
 

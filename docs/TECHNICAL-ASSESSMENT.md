@@ -269,15 +269,15 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Direction:** remove `Cargo.lock` from `.gitignore`; keep tracked.
 - **Acceptance:** `.gitignore` no longer lists `Cargo.lock`.
 
-#### DOC-03 — License was MIT in metadata with no LICENSE file (FIXED in current change)
-- **Where:** `Cargo.toml:6`, root `LICENSE`, `COMMERCIAL.md`.
-- **Resolution:** root `LICENSE` = PolyForm Noncommercial 1.0.0 with `Required Notice`; commercial licensing explained in `COMMERCIAL.md`; `Cargo.toml` uses `license-file = "LICENSE"`; README has a Licensing section.
+#### DOC-03 — License was MIT in metadata with no LICENSE file (FIXED)
+- **Where:** `Cargo.toml`, root `LICENSE`, `COMMERCIAL.md`, `NOTICE`, per-file headers in `src/` and `tests/`.
+- **Resolution:** root `LICENSE` = PolyForm Noncommercial 1.0.0 with `Required Notice` incl. contact (<jarohull@gmail.com>); commercial licensing and standard protective terms in `COMMERCIAL.md`; `Cargo.toml` uses `license-file = "LICENSE"`; `NOTICE` + per-file headers establish ownership; README has a Licensing section. Vendored crates keep their MIT headers (see DOC-04).
 
-#### DOC-04 — Vendored crates carry MIT headers (P2, documented)
-- **Where:** `vendor/jfp-contract`, `vendor/jfp-paradox-core` sources and manifests say MIT.
-- **Status:** retained as required by their own terms; explained in `COMMERCIAL.md`. If the owner wants them relicensed too, that requires changing those upstream crates first (check whether MIT-licensed copies have already been published/distributed).
-- **Direction:** decide policy: keep vendor MIT (current) or relicense upstream + re-vendor.
-- **Acceptance:** `COMMERCIAL.md` and vendor headers are consistent with owner decision.
+#### DOC-04 — Vendored crates carry MIT headers (DECIDED — keep MIT)
+- **Where:** `vendor/jfp-contract`, `vendor/jfp-paradox-core` sources and manifests say MIT; upstream `jarohull-ai/jfp-paradox` is public under MIT.
+- **Decision:** keep the vendored copies under MIT (required notice retained; upstream copies are already distributed under MIT and cannot be revoked). The sensor application code outside `vendor/` is PolyForm Noncommercial 1.0.0; this is stated in `COMMERCIAL.md` and `NOTICE`.
+- **Direction if policy ever changes:** relicense the upstream crates first in a new release, then re-vendor; do not strip MIT notices from already-distributed copies.
+- **Acceptance:** done — `COMMERCIAL.md`, `NOTICE`, and vendor headers are consistent.
 
 #### DOC-05 — Vendored crates can drift from upstream (P2, OPEN)
 - **Where:** `vendor/` (907 lines copied from `shared_contract` / `jfp-paradox`).
@@ -371,7 +371,7 @@ Each task's concrete acceptance criteria live with its finding above; [ROADMAP.m
 
 ## 8. Open questions for the owner
 
-1. **Commercial license contact details** — currently `COMMERCIAL.md` points to GitHub `@jarohull-ai` and `shop.jfp-uk.uk`; add a dedicated email address?
-2. **Vendored crate licenses** — keep `vendor/` under MIT (current) or relicense upstream `jfp-contract` / `jfp-paradox-core` to PolyForm NC too? (Depends on whether MIT copies were already distributed.)
+1. ~~**Commercial license contact details**~~ — **resolved 2026-12-22:** contact is <jarohull@gmail.com> (also GitHub `@jarohull-ai` and `shop.jfp-uk.uk`), set in `COMMERCIAL.md`, `LICENSE`, `NOTICE`, `README.md`, `docs/SECURITY.md`, `AGENTS.md`.
+2. ~~**Vendored crate licenses**~~ — **resolved 2026-12-22:** keep `vendor/` under MIT (upstream `jfp-paradox` is public MIT; existing MIT copies cannot be revoked); sensor application code outside `vendor/` is PolyForm Noncommercial 1.0.0, documented in `COMMERCIAL.md` + `NOTICE`.
 3. **Evidence snapshots** — is storing frame JPEGs acceptable as an opt-in feature, or should the design stay atoms-only forever?
 4. **Tracking target** — is the primary user a laptop/demo agent setup, or a CCTV fleet? This decides whether APP-07 (aggregator) moves ahead of APP-03 (snapshots).

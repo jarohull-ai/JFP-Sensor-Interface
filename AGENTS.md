@@ -106,6 +106,6 @@ Model download (12.8 MB, sha256 `fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e
 
 ## Contact
 
-- Owner: Jaro Hull ([@jarohull-ai](https://github.com/jarohull-ai))
-- Commercial licensing: [COMMERCIAL.md](./COMMERCIAL.md)
+- Owner: Jaro Hull — <jarohull@gmail.com> ([@jarohull-ai](https://github.com/jarohull-ai))
+- Commercial licensing: [COMMERCIAL.md](./COMMERCIAL.md) (written agreement only; contact <jarohull@gmail.com>)
 - Security reports: [docs/SECURITY.md](./docs/SECURITY.md#reporting-a-vulnerability)
