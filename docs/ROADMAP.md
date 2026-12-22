@@ -94,6 +94,9 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 
 ## Backlog notes
 
+- **Future desktop / Omarchy gesture control (design note, separate plugin — not scheduled yet):** keep `jfp-sensor` itself a neutral, OS-agnostic atom engine; an optional desktop plugin (e.g. Omarchy shell bar widget + popup + Hyprland keybindings) consumes `status --json` / `watch` and lets each user map gestures to their own actions in config (no hardcoded desktop actions):
+  - **Visual wake-word gate (anti-Midas-Touch):** directional gestures stay disarmed during normal desk work; a `wave` atom opens a short configurable arming window (e.g. 5 s, indicated on the bar) that accepts one gesture command and then disarms again.
+  - **Planned simple gesture vocabulary (future ONNX hand-landmarks detector + low-light check):** `swipe_left` / `swipe_right` (e.g. switch Hyprland workspaces `e+1`/`e-1`), `raise_slow` / `lower_slow` (e.g. volume or brightness), `open_palm_hold` (e.g. media play/pause or mic mute), `cover_lens` (dark-frame privacy/mute/lock trigger, no ML required).
 - **Future audio sensing switches (T3.1 — design only, not scheduled yet):** follows the exact same "no raw media to agent / no disk recording" contract as vision (`ffmpeg` PCM chunks in RAM, immediately overwritten/zeroed):
   1. **Switch 1 — Ambient events + VAD (`--audio events`, default when audio is enabled):** local DSP (RMS, dominant frequency, spectral centroid) + lightweight ONNX models (Silero VAD ~2 MB, YAMNet ~15 MB) emitting signed `SonicPayload` atoms (`knock`, `doorbell`, `alarm_tone`, `clap`, `glass_break`, `speech_start`/`speech_end`). Zero speech transcription.
   2. **Switch 2 — Wake-word / fixed commands (`--audio wake-word`):** local ONNX wake-word detector (e.g. openWakeWord ~2–5 MB) listening in RAM only for a small fixed set of phrases; all non-matching audio is discarded without processing.
