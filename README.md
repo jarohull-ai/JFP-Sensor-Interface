@@ -7,6 +7,12 @@
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="License: PolyForm Noncommercial 1.0.0">
   <img src="https://img.shields.io/badge/MCP-stdio-purple" alt="MCP stdio">
   <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Platform: Linux">
+  <img src="https://img.shields.io/badge/version-0.2.0-blue" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/local--only-yes-brightgreen" alt="Local only">
+  <img src="https://img.shields.io/badge/no%20cloud-yes-brightgreen" alt="No cloud">
+  <img src="https://img.shields.io/badge/self--hosted-yes-brightgreen" alt="Self-hosted">
+  <img src="https://img.shields.io/badge/Ed25519-signed-blueviolet" alt="Ed25519 signed atoms">
+  <img src="https://img.shields.io/badge/no%20pixels-sent-informational" alt="No pixels sent">
 </p>
 
 <p align="center">
