@@ -315,14 +315,18 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
         return Some("open_palm");
     }
 
-    // 2. Victory: index + middle extended, ring + pinky curled.
-    if index_ext
-        && middle_ext
-        && ring_curled
-        && pinky_curled
-        && dist2d(lm[8], lm[12]) >= palm_size * 0.10
-    {
-        return Some("victory");
+    // 2. Index + middle extended, ring + pinky curled:
+    //    - `finger_gun` (two-finger barrel + extended thumb hammer),
+    //    - `victory` (V-sign with tucked thumb and separated fingertips).
+    if index_ext && middle_ext && ring_curled && pinky_curled {
+        let thumb_ext = thumb_extended(lm, palm_size);
+        let tip_gap = dist2d(lm[8], lm[12]);
+        if thumb_ext && dist2d(lm[4], lm[8]) > palm_size * 0.45 && tip_gap < palm_size * 0.42 {
+            return Some("finger_gun");
+        }
+        if !thumb_ext && tip_gap >= palm_size * 0.16 {
+            return Some("victory");
+        }
     }
 
     // 3. Only index extended (middle/ring/pinky curled) -> distinguish
@@ -1028,6 +1032,16 @@ mod tests {
         assert_eq!(
             classify_static_pose(&pointing.landmarks),
             Some("pointing_up")
+        );
+
+        // Two-finger pistol (index + middle held together as barrel + extended thumb).
+        let mut two_finger = synthetic_hand(0.5, 0.5, true, true, false, false, "open");
+        // Bring index & middle fingertips close together like a two-finger gun barrel.
+        two_finger.landmarks[8][0] = two_finger.landmarks[5][0];
+        two_finger.landmarks[12][0] = two_finger.landmarks[9][0];
+        assert_eq!(
+            classify_static_pose(&two_finger.landmarks),
+            Some("finger_gun")
         );
     }
 
