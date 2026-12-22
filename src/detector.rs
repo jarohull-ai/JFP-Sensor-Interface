@@ -25,16 +25,86 @@ pub trait ObjectDetector {
 }
 
 const COCO_LABELS: [&str; 80] = [
-    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat",
-    "traffic light", "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog",
-    "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella",
-    "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite",
-    "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket", "bottle",
-    "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich",
-    "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
-    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote",
-    "keyboard", "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator", "book",
-    "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush",
+    "person",
+    "bicycle",
+    "car",
+    "motorcycle",
+    "airplane",
+    "bus",
+    "train",
+    "truck",
+    "boat",
+    "traffic light",
+    "fire hydrant",
+    "stop sign",
+    "parking meter",
+    "bench",
+    "bird",
+    "cat",
+    "dog",
+    "horse",
+    "sheep",
+    "cow",
+    "elephant",
+    "bear",
+    "zebra",
+    "giraffe",
+    "backpack",
+    "umbrella",
+    "handbag",
+    "tie",
+    "suitcase",
+    "frisbee",
+    "skis",
+    "snowboard",
+    "sports ball",
+    "kite",
+    "baseball bat",
+    "baseball glove",
+    "skateboard",
+    "surfboard",
+    "tennis racket",
+    "bottle",
+    "wine glass",
+    "cup",
+    "fork",
+    "knife",
+    "spoon",
+    "bowl",
+    "banana",
+    "apple",
+    "sandwich",
+    "orange",
+    "broccoli",
+    "carrot",
+    "hot dog",
+    "pizza",
+    "donut",
+    "cake",
+    "chair",
+    "couch",
+    "potted plant",
+    "bed",
+    "dining table",
+    "toilet",
+    "tv",
+    "laptop",
+    "mouse",
+    "remote",
+    "keyboard",
+    "cell phone",
+    "microwave",
+    "oven",
+    "toaster",
+    "sink",
+    "refrigerator",
+    "book",
+    "clock",
+    "vase",
+    "scissors",
+    "teddy bear",
+    "hair drier",
+    "toothbrush",
 ];
 
 const YOLO_INPUT_WIDTH: usize = 640;
@@ -57,7 +127,8 @@ impl YoloDetector {
             )
         })?;
         let model_sha256 = hex::encode(Sha256::digest(&weights));
-        static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+        static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> =
+            OnceLock::new();
         let environment = ENVIRONMENT
             .get_or_init(|| {
                 ort::init()
@@ -113,7 +184,9 @@ impl ObjectDetector for YoloDetector {
         }
         let class_count = rows - 4;
         if class_count > COCO_LABELS.len() {
-            return Err(format!("model declares {class_count} classes, expected <= 80"));
+            return Err(format!(
+                "model declares {class_count} classes, expected <= 80"
+            ));
         }
 
         let mut candidates: Vec<(usize, Detection)> = Vec::new();
@@ -411,7 +484,10 @@ mod tests {
     fn motion_detector_finds_new_region() {
         let mut detector = MotionDetector::new();
         let mut frame = blank_frame(160, 90);
-        assert!(detector.detect(&frame).unwrap().is_empty(), "first frame is baseline");
+        assert!(
+            detector.detect(&frame).unwrap().is_empty(),
+            "first frame is baseline"
+        );
 
         for y in 40..70 {
             for x in 80..120 {
@@ -450,7 +526,9 @@ mod tests {
             "expected a bus detection, got: {detections:?}"
         );
         assert!(
-            detections.iter().any(|detection| detection.label == "person"),
+            detections
+                .iter()
+                .any(|detection| detection.label == "person"),
             "expected a person detection, got: {detections:?}"
         );
         for detection in &detections {

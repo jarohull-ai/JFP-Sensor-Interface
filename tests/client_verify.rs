@@ -3,9 +3,7 @@
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
 use jfp_sensor_interface::signing::{verify_atom_signature, SensorKey};
-use jfp_sensor_interface::{
-    Atom, AtomAuth, AtomMetadata, SpatialPayload,
-};
+use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, SpatialPayload};
 
 fn signed_atom(key: &SensorKey, label: &str) -> Atom {
     let mut atom = Atom::new(

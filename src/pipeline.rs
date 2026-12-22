@@ -11,8 +11,7 @@ use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
 use crate::signing::SensorKey;
 use crate::tracker::Tracker;
 use crate::{
-    Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, ValidationError,
-    VisionPayload,
+    Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, ValidationError, VisionPayload,
 };
 use std::io::Write;
 use std::path::PathBuf;

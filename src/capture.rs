@@ -133,8 +133,6 @@ impl Drop for Capture {
     }
 }
 
-
-
 /// Best-effort auto-detection of a V4L2 camera device on Linux.
 /// Returns the first `/dev/videoN` that exists (sorted numerically).
 pub fn detect_camera() -> Option<String> {
@@ -170,13 +168,17 @@ mod tests {
             loop_file: false,
         })
         .expect("capture opens");
-        let frame = capture.next_frame().expect("read frame").expect("frame present");
+        let frame = capture
+            .next_frame()
+            .expect("read frame")
+            .expect("frame present");
         assert_eq!(frame.width, 640);
         assert_eq!(frame.height, 360);
         assert_eq!(frame.rgb.len(), 640 * 360 * 3);
         assert_eq!(frame.seq, 1);
-        assert!(frame.rgb.iter().any(|byte| *byte != 0), "frame is not blank");
+        assert!(
+            frame.rgb.iter().any(|byte| *byte != 0),
+            "frame is not blank"
+        );
     }
 }
-
-

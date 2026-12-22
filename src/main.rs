@@ -4,8 +4,8 @@
 
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use jfp_sensor_interface::daemon::{watch_atoms, Filter};
 use jfp_sensor_interface::capture::detect_camera;
+use jfp_sensor_interface::daemon::{watch_atoms, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, SpatialPayload,

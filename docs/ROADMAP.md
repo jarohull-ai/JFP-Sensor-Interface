@@ -26,7 +26,7 @@ Status: `[ ]` open · `[~]` in progress · `[x]` done.
 | [ ] | **T0.7** Update or archive stale reports | DOC-01 | `reports/*` no longer contradict current code | `reports/executive_summary.md`, `reports/initialization.md` |
 | [ ] | **T0.8** Remove `Cargo.lock` from `.gitignore` (keep tracked) | DOC-02 | `.gitignore` clean; lockfile tracked | `.gitignore` |
 | [x] | **T0.9** Decide vendored license policy (keep MIT vs relicense upstream + re-vendor) | DOC-04 | `COMMERCIAL.md` matches owner decision | `COMMERCIAL.md`, `vendor/` — decision 2026-12-22: keep vendor MIT, root code PolyForm NC, documented in `NOTICE` |
-| [ ] | **T0.10** `cargo fmt --all` once (exclude vendor if needed) + format check in CI | DOC-06 | `cargo fmt --all -- --check` exits 0 | `src/`, `tests/`, `rustfmt.toml`, CI |
+| [x] | **T0.10** `cargo fmt --all` once (exclude vendor if needed) + format check in CI | DOC-06 | `cargo fmt --all -- --check` exits 0 | `src/`, `tests/`, `rustfmt.toml`, CI — done 2026-12-22: formatted `src/`, `tests/` and whitespace-only reformat of the two `vendor/jfp-paradox-core` files (kept vendor in the gate; `rustfmt.toml` `ignore` is nightly-only); `.github/workflows/ci.yml` runs fmt/clippy/tests |
 
 **Phase 0 exit criteria:** key pinning works, chain verifier + truncation detection exist, corrupt tail fails closed, gate cannot log forged atoms, CI exercises real e2e.
 

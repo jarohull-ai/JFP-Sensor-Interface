@@ -116,8 +116,7 @@ impl GovernorConstitution {
         let bandwidth_ok =
             metrics.bandwidth_utilization_pct < self.bandwidth_utilization_critical_pct;
 
-        let sensors_healthy =
-            latency_ok && loss_ok && jitter_ok && interfaces_ok && routes_ok;
+        let sensors_healthy = latency_ok && loss_ok && jitter_ok && interfaces_ok && routes_ok;
 
         if !sensors_healthy {
             return GovernorVerdict {
@@ -454,8 +453,12 @@ mod tests {
         let log_file = temp_dir.path().join("proof.jsonl");
 
         let mut logger = ProofLogger::new(log_file.clone(), "0".repeat(64));
-        let r1 = logger.append(serde_json::json!({ "event": "init" })).unwrap();
-        let r2 = logger.append(serde_json::json!({ "event": "tune" })).unwrap();
+        let r1 = logger
+            .append(serde_json::json!({ "event": "init" }))
+            .unwrap();
+        let r2 = logger
+            .append(serde_json::json!({ "event": "tune" }))
+            .unwrap();
 
         assert_eq!(r1["counter"], 0);
         assert_eq!(r2["counter"], 1);

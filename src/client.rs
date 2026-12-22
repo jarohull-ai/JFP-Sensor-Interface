@@ -25,8 +25,9 @@ pub enum Reply {
 /// every signature before returning them: agents never hand back an unverified
 /// atom, even though the hub trusts its own publisher.
 pub fn query(socket: &str, seconds: f64, query: &Query) -> Result<Vec<Atom>, String> {
-    let mut stream = UnixStream::connect(socket)
-        .map_err(|error| format!("cannot connect to {socket}: {error} (is `jfp-sensor run` running?)"))?;
+    let mut stream = UnixStream::connect(socket).map_err(|error| {
+        format!("cannot connect to {socket}: {error} (is `jfp-sensor run` running?)")
+    })?;
 
     let request = serde_json::json!({
         "op": "latest",
@@ -82,6 +83,5 @@ pub fn query(socket: &str, seconds: f64, query: &Query) -> Result<Vec<Atom>, Str
 
 /// Verify a single atom before printing it (used by `look`/single-atom outputs).
 pub fn verify(atom: &Atom) -> Result<(), String> {
-    verify_atom_signature(atom)
-        .map_err(|error| format!("atom {}: {error}", atom.atom_id))
+    verify_atom_signature(atom).map_err(|error| format!("atom {}: {error}", atom.atom_id))
 }

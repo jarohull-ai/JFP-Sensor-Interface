@@ -61,11 +61,17 @@ fn main() -> ExitCode {
             let verdict = gov.evaluate(&metrics);
 
             println!("\n🌐 JFP-PARADOX NETWORK GOVERNANCE VERDICT");
-            println!("================================================================================");
+            println!(
+                "================================================================================"
+            );
             println!("📊 Network Health Score: {:.1}/100", verdict.health_score);
             println!(
                 "🚨 Critical State:       {}",
-                if verdict.critical { "YES (Action Required)" } else { "NO (Healthy)" }
+                if verdict.critical {
+                    "YES (Action Required)"
+                } else {
+                    "NO (Healthy)"
+                }
             );
             println!("📌 Primary Reason:        {}", verdict.reason);
             println!(
@@ -174,7 +180,10 @@ fn main() -> ExitCode {
                 count += 1;
             }
 
-            println!("✅ Proof Chain Verified: {} entries, 100% cryptographically tamper-evident.", count);
+            println!(
+                "✅ Proof Chain Verified: {} entries, 100% cryptographically tamper-evident.",
+                count
+            );
             ExitCode::SUCCESS
         }
         "--help" | "-h" => {

@@ -53,12 +53,12 @@ impl Tracker {
                 .tracks
                 .iter()
                 .enumerate()
-                .filter(|(index, track)| {
-                    !matched_tracks[*index] && track.label == detection.label
-                })
+                .filter(|(index, track)| !matched_tracks[*index] && track.label == detection.label)
                 .map(|(index, track)| (index, iou(track.bbox, detection.bbox)))
                 .filter(|(_, overlap)| *overlap >= self.min_iou)
-                .max_by(|(_, left), (_, right)| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+                .max_by(|(_, left), (_, right)| {
+                    left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
+                });
 
             let (track_id, event) = if let Some((index, _)) = best {
                 matched_tracks[index] = true;

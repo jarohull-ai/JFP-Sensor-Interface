@@ -10,8 +10,8 @@
 //! Ed25519 signature over those same bytes, with the public key hex carried in
 //! `auth.key_id` (see [`signing`]).
 
-pub mod client;
 pub mod capture;
+pub mod client;
 pub mod daemon;
 pub mod detector;
 pub mod pipeline;
@@ -464,7 +464,10 @@ mod tests {
         let mut re_signed = atom.clone();
         re_signed.auth.signature = "11".repeat(64);
         assert_eq!(atom.atom_id, re_signed.atom_id);
-        assert_eq!(atom.canonical_unsigned_bytes().unwrap(), re_signed.canonical_unsigned_bytes().unwrap());
+        assert_eq!(
+            atom.canonical_unsigned_bytes().unwrap(),
+            re_signed.canonical_unsigned_bytes().unwrap()
+        );
     }
 
     #[test]

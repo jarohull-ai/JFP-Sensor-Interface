@@ -28,7 +28,10 @@ impl SensorKey {
             let bytes = hex::decode(text.trim())
                 .map_err(|error| format!("key file {} is not hex: {error}", path.display()))?;
             let seed: [u8; 32] = bytes.try_into().map_err(|_| {
-                format!("key file {} must contain 32 bytes (64 hex chars)", path.display())
+                format!(
+                    "key file {} must contain 32 bytes (64 hex chars)",
+                    path.display()
+                )
             })?;
             return Ok(Self {
                 signing: SigningKey::from_bytes(&seed),

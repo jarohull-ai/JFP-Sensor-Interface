@@ -285,11 +285,10 @@ Status legend: `OPEN` / `IN PROGRESS` / `FIXED` (include commit hash).
 - **Direction:** script/CI check comparing vendored files with pinned upstream refs; or publish upstream crates to crates.io and drop vendoring.
 - **Acceptance:** CI step reports drift.
 
-#### DOC-06 — Repository is not `cargo fmt` clean (P2, OPEN)
-- **Where:** `cargo fmt --all -- --check` reports diffs across `src/`, `tests/`, and `vendor/` at commit `1120b0c` (e.g. `src/capture.rs`, `src/client.rs`, `src/daemon.rs`, `src/detector.rs`).
-- **Impact:** formatting gate fails on a clean checkout; noisy diffs if a future change runs `cargo fmt`.
-- **Direction:** run `cargo fmt --all` once in a dedicated commit (consider excluding `vendor/` via `rustfmt.toml` `ignore`), then enable `cargo fmt --check` in CI.
-- **Acceptance:** `cargo fmt --all -- --check` exits 0.
+#### DOC-06 — Repository is not `cargo fmt` clean (FIXED in T0.10)
+- **Where:** `cargo fmt --all -- --check` reported 25 diffs across `src/`, `tests/`, and `vendor/` at commit `1120b0c`.
+- **Resolution:** ran `cargo fmt --all` (2026-12-22); `cargo fmt --all -- --check` now exits 0. `rustfmt.toml` `ignore` is nightly-only, so the two `vendor/jfp-paradox-core` files were reformatted as well — whitespace only, no semantic change (noted per DOC-05). `.github/workflows/ci.yml` runs the format check (plus clippy and tests) on push/PR.
+- **Acceptance:** `cargo fmt --all -- --check` exits 0 — met.
 
 ### 5.5 Application gaps
 

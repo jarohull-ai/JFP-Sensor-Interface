@@ -9,7 +9,7 @@ JFP-Sensor-Interface turns camera/RTSP/video frames into signed, typed events ("
 ## Current state
 
 - Version `0.1.0`, branch `main`, reviewed at commit `1120b0c` (2026-12-22).
-- Tests: `cargo test --all-targets` → 18 passed (15 unit + 2 client_verify + 1 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` currently fails on pre-existing formatting (DOC-06 / T0.10).
+- Tests: `cargo test --all-targets` → 18 passed (15 unit + 2 client_verify + 1 e2e) when `models/yolov8n.onnx`, `testdata/bus.mp4`, `ffmpeg` are present. `cargo clippy --all-targets --all-features -- -D warnings` is clean. `cargo fmt --all -- --check` is clean (DOC-06 / T0.10).
 - This is a working vertical slice, **not production-ready**: open P0 findings (key pinning, chain verifier/anchoring, corrupt-tail reset, gate doesn't verify crypto) are listed in `docs/TECHNICAL-ASSESSMENT.md`.
 - License: dual model — free for non-commercial use under PolyForm Noncommercial 1.0.0 (`LICENSE`), commercial license on request (`COMMERCIAL.md`).
 

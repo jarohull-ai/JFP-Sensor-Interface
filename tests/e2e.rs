@@ -78,7 +78,9 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
         })
         .collect();
     assert!(
-        labels.iter().any(|label| label == "bus" || label == "person"),
+        labels
+            .iter()
+            .any(|label| label == "bus" || label == "person"),
         "expected bus or person labels, got: {labels:?}"
     );
 }

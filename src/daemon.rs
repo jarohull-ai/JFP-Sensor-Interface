@@ -64,7 +64,10 @@ impl AgentHub {
             })?;
         }
         let listener = UnixListener::bind(&socket_path).map_err(|error| {
-            format!("cannot bind agent socket {}: {error}", socket_path.display())
+            format!(
+                "cannot bind agent socket {}: {error}",
+                socket_path.display()
+            )
         })?;
         #[cfg(unix)]
         {
@@ -95,10 +98,7 @@ impl AgentHub {
             }
         });
 
-        Ok(Self {
-            state,
-            socket_path,
-        })
+        Ok(Self { state, socket_path })
     }
 
     pub fn publish(&self, atom: &Atom) {
@@ -165,7 +165,9 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
             };
             let response = serde_json::json!({ "ok": true, "atoms": atoms }).to_string();
             writeln!(writer, "{response}").map_err(|error| format!("cannot reply: {error}"))?;
-            writer.flush().map_err(|error| format!("cannot flush: {error}"))?;
+            writer
+                .flush()
+                .map_err(|error| format!("cannot flush: {error}"))?;
         }
         "watch" => {
             let (tx, rx) = channel::<String>();
