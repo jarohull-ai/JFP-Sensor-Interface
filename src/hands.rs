@@ -28,21 +28,21 @@ const PALM_SCORE_THRESHOLD: f32 = 0.38;
 const PALM_NMS_THRESHOLD: f32 = 0.30;
 const HAND_CONF_THRESHOLD: f32 = 0.60;
 
-const STATIC_HOLD_SECONDS: f32 = 0.40;
+const STATIC_HOLD_SECONDS: f32 = 0.65;
 const FINGER_GUN_HOLD_SECONDS: f32 = 0.50;
 const STATIC_COOLDOWN_SECONDS: f32 = 2.0;
-const STATIC_MAX_STEP: f32 = 0.05;
-const CROSS_GUARD_SECONDS: f32 = 0.50;
+const STATIC_MAX_STEP: f32 = 0.035;
+const CROSS_GUARD_SECONDS: f32 = 0.35;
 
-const DIR_WINDOW_SECONDS: f32 = 0.75;
-const DIR_GAP_SECONDS: f32 = 0.40;
-const DIR_COOLDOWN_SECONDS: f32 = 1.5;
+const DIR_WINDOW_SECONDS: f32 = 0.90;
+const DIR_GAP_SECONDS: f32 = 0.45;
+const DIR_COOLDOWN_SECONDS: f32 = 1.0;
 const DIR_MIN_SAMPLES: usize = 3;
-const DIR_MIN_SPAN: f32 = 0.15;
-const DIR_AXIS_RATIO: f32 = 1.5;
-const DIR_FAST_MIN_SPAN: f32 = 0.18;
-const DIR_FAST_AXIS_RATIO: f32 = 1.6;
-const DIR_STEP_EPSILON: f32 = 0.008;
+const DIR_MIN_SPAN: f32 = 0.13;
+const DIR_AXIS_RATIO: f32 = 1.25;
+const DIR_FAST_MIN_SPAN: f32 = 0.14;
+const DIR_FAST_AXIS_RATIO: f32 = 1.35;
+const DIR_STEP_EPSILON: f32 = 0.015;
 
 /// A single 3D hand landmark in normalized image coordinates (`x, y` in `[0, 1]`,
 /// `z` relative depth).
@@ -317,14 +317,20 @@ pub fn classify_static_pose(lm: &[Landmark; 21]) -> Option<&'static str> {
 
     // 2. Index + middle extended, ring + pinky curled:
     //    - `finger_gun` (two-finger barrel + extended thumb hammer),
-    //    - `victory` (V-sign with tucked thumb and separated fingertips).
+    //    - `victory` (upright V-sign with tucked thumb and separated fingertips).
     if index_ext && middle_ext && ring_curled && pinky_curled {
         let thumb_ext = thumb_extended(lm, palm_size);
         let tip_gap = dist2d(lm[8], lm[12]);
-        if thumb_ext && dist2d(lm[4], lm[8]) > palm_size * 0.45 && tip_gap < palm_size * 0.42 {
+        let idx_dy = lm[5][1] - lm[8][1];
+        let idx_dx = (lm[8][0] - lm[5][0]).abs();
+        let pointing_upward = idx_dy > palm_size * 0.25 && idx_dy > idx_dx * 0.7;
+        if thumb_ext
+            && dist2d(lm[4], lm[8]) > palm_size * 0.40
+            && (tip_gap < palm_size * 0.55 || !pointing_upward)
+        {
             return Some("finger_gun");
         }
-        if !thumb_ext && tip_gap >= palm_size * 0.16 {
+        if !thumb_ext && pointing_upward && tip_gap >= palm_size * 0.16 {
             return Some("victory");
         }
     }
@@ -419,9 +425,9 @@ fn thumb_extended(lm: &[Landmark; 21], palm_size: f32) -> bool {
     let ip_to_mid_mcp = dist2d(lm[3], lm[9]);
     let tip_to_mcp = dist2d(lm[4], lm[2]);
     let ip_to_mcp = dist2d(lm[3], lm[2]);
-    tip_to_index_mcp > palm_size * 0.48
-        && tip_to_mid_mcp > ip_to_mid_mcp * 1.04
-        && tip_to_mcp > ip_to_mcp * 1.15
+    tip_to_index_mcp > palm_size * 0.44
+        && tip_to_mid_mcp > ip_to_mid_mcp * 1.02
+        && tip_to_mcp > ip_to_mcp * 1.02
 }
 
 fn palm_center(lm: &[Landmark; 21]) -> [f32; 2] {
@@ -1107,19 +1113,18 @@ mod tests {
 
     #[test]
     fn cross_guard_prevents_back_to_back_static_and_directional_fire() {
-        // At 4 fps: hold_frames = 2 (0.5s), cross_guard = 2 frames (0.5s).
+        // At 4 fps: hold_frames = 3 (0.65s), cross_guard = 1-2 frames (0.35s).
         let mut tracker = HandGestureTracker::new(4.0);
         let thumbs_down = synthetic_hand(0.5, 0.5, false, false, false, false, "down");
+        assert!(tracker.update(Some(&thumbs_down)).is_empty());
         assert!(tracker.update(Some(&thumbs_down)).is_empty());
         let first = tracker.update(Some(&thumbs_down));
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].label, "thumbs_down");
 
-        // Immediately dropping the hand downward within 0.5s guard must NOT fire move_down.
-        let drop1 = synthetic_hand(0.5, 0.62, false, false, false, false, "down");
-        let drop2 = synthetic_hand(0.5, 0.78, false, false, false, false, "down");
+        // Immediately dropping the hand downward within 0.35s guard must NOT fire move_down.
+        let drop1 = synthetic_hand(0.5, 0.72, false, false, false, false, "down");
         assert!(tracker.update(Some(&drop1)).is_empty());
-        assert!(tracker.update(Some(&drop2)).is_empty());
 
         // Directional swipe at 4 fps still works cleanly when not guarded.
         let mut swipe_tracker = HandGestureTracker::new(4.0);
@@ -1130,7 +1135,7 @@ mod tests {
         }
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].label, "swipe_right");
-        // Holding open_palm immediately after swipe within 0.5s guard must NOT emit open_palm yet.
+        // Holding open_palm immediately after swipe within guard must NOT emit open_palm yet.
         let steady = synthetic_hand(0.55, 0.5, true, true, true, true, "open");
         assert!(swipe_tracker.update(Some(&steady)).is_empty());
     }
