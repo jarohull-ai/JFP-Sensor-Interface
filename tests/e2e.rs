@@ -5,6 +5,7 @@
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::signing::verify_atom_signature;
 use jfp_sensor_interface::Atom;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[test]
@@ -35,6 +36,8 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
         width: 640,
         height: 360,
         min_confidence: 0.5,
+        thresholds: BTreeMap::new(),
+        heartbeat_seconds: 10,
         proof_log: proof_log.clone(),
         key_file: key_file.clone(),
         socket: None,
@@ -137,6 +140,8 @@ fn wave_gesture_emits_signed_atom() {
         width: 320,
         height: 180,
         min_confidence: 0.5,
+        thresholds: BTreeMap::new(),
+        heartbeat_seconds: 10,
         proof_log: proof_log.clone(),
         key_file,
         socket: None,

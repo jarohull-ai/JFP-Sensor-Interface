@@ -63,13 +63,25 @@ struct HubState {
     subscriptions: Vec<Subscription>,
     key_id: Option<String>,
     proof_log: Option<String>,
+    detector: Option<String>,
+    camera_id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
+pub struct HubInfo {
+    pub key_id: Option<String>,
+    pub proof_log: Option<PathBuf>,
+    pub detector: Option<String>,
+    pub camera_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SensorStatus {
     pub key_id: Option<String>,
     pub proof_log: Option<String>,
     pub buffered_atoms: usize,
+    pub detector: Option<String>,
+    pub camera_id: Option<String>,
 }
 
 pub struct AgentHub {
@@ -79,13 +91,28 @@ pub struct AgentHub {
 
 impl AgentHub {
     pub fn start(socket_path: impl AsRef<Path>) -> Result<Self, String> {
-        Self::start_with_info(socket_path, None, None)
+        Self::start_with_metadata(socket_path, HubInfo::default())
     }
 
     pub fn start_with_info(
         socket_path: impl AsRef<Path>,
         key_id: Option<String>,
         proof_log: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::start_with_metadata(
+            socket_path,
+            HubInfo {
+                key_id,
+                proof_log,
+                detector: None,
+                camera_id: None,
+            },
+        )
+    }
+
+    pub fn start_with_metadata(
+        socket_path: impl AsRef<Path>,
+        info: HubInfo,
     ) -> Result<Self, String> {
         let socket_path = socket_path.as_ref().to_path_buf();
         if socket_path.exists() {
@@ -113,8 +140,10 @@ impl AgentHub {
             capacity: 500,
             next_subscription: 1,
             subscriptions: Vec::new(),
-            key_id,
-            proof_log: proof_log.map(|path| path.display().to_string()),
+            key_id: info.key_id,
+            proof_log: info.proof_log.map(|path| path.display().to_string()),
+            detector: info.detector,
+            camera_id: info.camera_id,
         }));
         let listener_state = Arc::clone(&state);
         let active_connections = Arc::new(AtomicUsize::new(0));
@@ -210,7 +239,7 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
 
     match request.op.as_str() {
         "status" => {
-            let (key_id, proof_log, buffered_atoms) = {
+            let status = {
                 let state = state.lock().map_err(|_| "hub state poisoned".to_string())?;
                 let key_id = state.key_id.clone().or_else(|| {
                     state
@@ -219,13 +248,21 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
                         .filter(|atom| !atom.auth.key_id.is_empty())
                         .map(|atom| atom.auth.key_id.clone())
                 });
-                (key_id, state.proof_log.clone(), state.atoms.len())
+                SensorStatus {
+                    key_id,
+                    proof_log: state.proof_log.clone(),
+                    buffered_atoms: state.atoms.len(),
+                    detector: state.detector.clone(),
+                    camera_id: state.camera_id.clone(),
+                }
             };
             let response = serde_json::json!({
                 "ok": true,
-                "key_id": key_id,
-                "proof_log": proof_log,
-                "buffered_atoms": buffered_atoms,
+                "key_id": status.key_id,
+                "proof_log": status.proof_log,
+                "buffered_atoms": status.buffered_atoms,
+                "detector": status.detector,
+                "camera_id": status.camera_id,
             })
             .to_string();
             writeln!(writer, "{response}").map_err(|error| format!("cannot reply: {error}"))?;
@@ -376,10 +413,22 @@ pub fn query_status(socket: &Path) -> Result<SensorStatus, String> {
         .get("buffered_atoms")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
+    let detector = value
+        .get("detector")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let camera_id = value
+        .get("camera_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Ok(SensorStatus {
         key_id,
         proof_log,
         buffered_atoms,
+        detector,
+        camera_id,
     })
 }
 
@@ -596,9 +645,16 @@ mod tests {
         let socket = dir.path().join("sensor.sock");
         let proof = dir.path().join("proof.jsonl");
         let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
-        let hub =
-            AgentHub::start_with_info(&socket, Some(key.public_key_hex()), Some(proof.clone()))
-                .expect("hub");
+        let hub = AgentHub::start_with_metadata(
+            &socket,
+            HubInfo {
+                key_id: Some(key.public_key_hex()),
+                proof_log: Some(proof.clone()),
+                detector: Some("yolov8n@sha256:test".to_string()),
+                camera_id: Some("cam-01".to_string()),
+            },
+        )
+        .expect("hub");
 
         let status = query_status(&socket).expect("status");
         assert_eq!(
@@ -609,6 +665,8 @@ mod tests {
             status.proof_log.as_deref(),
             Some(proof.to_string_lossy().as_ref())
         );
+        assert_eq!(status.detector.as_deref(), Some("yolov8n@sha256:test"));
+        assert_eq!(status.camera_id.as_deref(), Some("cam-01"));
         assert_eq!(status.buffered_atoms, 0);
 
         hub.publish(&sample_atom(Some(&key)));

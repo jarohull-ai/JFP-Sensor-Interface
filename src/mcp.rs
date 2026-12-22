@@ -12,7 +12,7 @@
 //! Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout. Stdout is reserved
 //! for protocol messages; diagnostics belong on stderr.
 
-use crate::client::{self, Query, DEFAULT_SOCKET};
+use crate::client::{self, Query};
 use crate::{Atom, AtomPayload};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -58,7 +58,7 @@ impl McpServer {
     }
 
     pub fn default_socket() -> Self {
-        Self::new(DEFAULT_SOCKET)
+        Self::new(client::default_socket_path())
     }
 
     /// Handle one newline-delimited JSON message; returns `None` for

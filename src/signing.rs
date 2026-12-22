@@ -69,6 +69,14 @@ impl SensorKey {
         })
     }
 
+    pub fn generate_ephemeral() -> Self {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        Self {
+            signing: SigningKey::from_bytes(&seed),
+        }
+    }
+
     pub fn public_key_hex(&self) -> String {
         hex::encode(self.signing.verifying_key().to_bytes())
     }

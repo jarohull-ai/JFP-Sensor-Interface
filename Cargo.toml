@@ -26,6 +26,7 @@ rustc-hash = "2.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10"
+toml = "0.8"
 jfp-contract = { package = "jfp-contract", version = "0.1.0", path = "vendor/jfp-contract" }
 jfp-paradox-core = { version = "0.2.0", path = "vendor/jfp-paradox-core" }
 

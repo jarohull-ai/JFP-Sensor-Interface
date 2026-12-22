@@ -6,8 +6,26 @@ use crate::signing::verify_atom_signature_with_key;
 use crate::Atom;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SOCKET: &str = "/tmp/jfp-sensor.sock";
+
+/// Default Unix socket path: `$XDG_RUNTIME_DIR/jfp-sensor.sock` when
+/// `XDG_RUNTIME_DIR` points to an existing directory, otherwise
+/// `/tmp/jfp-sensor.sock`.
+pub fn default_socket_path() -> PathBuf {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty());
+    pick_socket_path(runtime_dir.as_deref().map(Path::new))
+}
+
+fn pick_socket_path(xdg_runtime_dir: Option<&Path>) -> PathBuf {
+    if let Some(dir) = xdg_runtime_dir {
+        if dir.is_dir() {
+            return dir.join("jfp-sensor.sock");
+        }
+    }
+    PathBuf::from(DEFAULT_SOCKET)
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Query {
@@ -100,4 +118,24 @@ pub fn verify(atom: &Atom) -> Result<(), String> {
 pub fn verify_with_key(atom: &Atom, expected_key_id: Option<&str>) -> Result<(), String> {
     verify_atom_signature_with_key(atom, expected_key_id)
         .map_err(|error| format!("atom {}: {error}", atom.atom_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_socket_uses_xdg_runtime_dir_with_tmp_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            pick_socket_path(Some(dir.path())),
+            dir.path().join("jfp-sensor.sock")
+        );
+        let missing = dir.path().join("does-not-exist");
+        assert_eq!(
+            pick_socket_path(Some(&missing)),
+            PathBuf::from(DEFAULT_SOCKET)
+        );
+        assert_eq!(pick_socket_path(None), PathBuf::from(DEFAULT_SOCKET));
+    }
 }

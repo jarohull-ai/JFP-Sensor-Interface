@@ -46,11 +46,15 @@ impl Default for Tracker {
 
 impl Tracker {
     pub fn new() -> Self {
+        Self::with_update_interval_secs(DEFAULT_UPDATE_INTERVAL_SECS as u64)
+    }
+
+    pub fn with_update_interval_secs(seconds: u64) -> Self {
         Self {
             next_id: 1,
             max_age: 5,
             min_iou: 0.3,
-            update_interval: Duration::seconds(DEFAULT_UPDATE_INTERVAL_SECS),
+            update_interval: Duration::seconds(seconds.max(1) as i64),
             tracks: Vec::new(),
         }
     }

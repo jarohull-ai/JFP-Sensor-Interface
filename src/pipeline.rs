@@ -6,7 +6,7 @@
 //! JFP-Box gate -> proof chain -> agent hub.
 
 use crate::capture::{redact_source, Capture, CaptureConfig};
-use crate::daemon::AgentHub;
+use crate::daemon::{AgentHub, HubInfo};
 use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
 use crate::gesture::WaveDetector;
 use crate::signing::SensorKey;
@@ -15,6 +15,7 @@ use crate::{
     Atom, AtomAuth, AtomMetadata, AtomPayload, JfpBox, ProofChain, ValidationError, VisionPayload,
 };
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,8 @@ pub struct RunConfig {
     pub width: u32,
     pub height: u32,
     pub min_confidence: f32,
+    pub thresholds: BTreeMap<String, f32>,
+    pub heartbeat_seconds: u64,
     pub proof_log: PathBuf,
     pub key_file: PathBuf,
     pub socket: Option<PathBuf>,
@@ -65,13 +68,21 @@ fn process_vision(
     confidence: f32,
     source_id: &str,
     key: &SensorKey,
-    gate: &JfpBox,
+    default_min_confidence: f32,
+    thresholds: &BTreeMap<String, f32>,
     chain: &mut ProofChain,
     hub: Option<&AgentHub>,
     emit_stdout: bool,
     atoms: &mut u64,
     skipped: &mut u64,
 ) -> Result<(), String> {
+    let min_confidence = thresholds
+        .get(&payload.label)
+        .copied()
+        .unwrap_or(default_min_confidence);
+    let gate = JfpBox {
+        minimum_confidence: min_confidence,
+    };
     let mut atom = Atom::from_payload(
         timestamp,
         AtomPayload::Vision(payload),
@@ -155,13 +166,17 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         loop_file: config.loop_file,
     })?;
     let mut chain = ProofChain::open(&config.proof_log, "0".repeat(64))?;
-    let mut tracker = Tracker::new();
+    let mut tracker = Tracker::with_update_interval_secs(config.heartbeat_seconds.max(1));
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
     let hub = match &config.socket {
-        Some(path) => Some(AgentHub::start_with_info(
+        Some(path) => Some(AgentHub::start_with_metadata(
             path,
-            Some(key.public_key_hex()),
-            Some(config.proof_log.clone()),
+            HubInfo {
+                key_id: Some(key.public_key_hex()),
+                proof_log: Some(config.proof_log.clone()),
+                detector: Some(model_id.clone()),
+                camera_id: Some(config.camera_id.clone()),
+            },
         )?),
         None => None,
     };
@@ -185,9 +200,6 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         );
         eprintln!("jfp-sensor: press Ctrl-C to stop");
     }
-    let gate = JfpBox {
-        minimum_confidence: config.min_confidence,
-    };
     let source_id = format!("camera:{}", config.camera_id);
 
     let (mut frames, mut atoms, mut skipped) = (0u64, 0u64, 0u64);
@@ -218,7 +230,8 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                     wave.confidence,
                     &source_id,
                     &key,
-                    &gate,
+                    config.min_confidence,
+                    &config.thresholds,
                     &mut chain,
                     hub.as_ref(),
                     config.emit_stdout,
@@ -234,7 +247,14 @@ pub fn run(config: RunConfig) -> Result<(), String> {
             let raw_count = raw_detections.len();
             let detections: Vec<_> = raw_detections
                 .into_iter()
-                .filter(|det| det.score.is_finite() && det.score >= config.min_confidence)
+                .filter(|det| {
+                    let threshold = config
+                        .thresholds
+                        .get(&det.label)
+                        .copied()
+                        .unwrap_or(config.min_confidence);
+                    det.score.is_finite() && det.score >= threshold
+                })
                 .collect();
             skipped += (raw_count - detections.len()) as u64;
             let tracked = tracker.update_at(detections, frame.capture_ts);
@@ -256,7 +276,8 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                     tracked_detection.detection.score,
                     &source_id,
                     &key,
-                    &gate,
+                    config.min_confidence,
+                    &config.thresholds,
                     &mut chain,
                     hub.as_ref(),
                     config.emit_stdout,

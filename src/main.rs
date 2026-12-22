@@ -5,10 +5,14 @@
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jfp_sensor_interface::capture::detect_camera;
+use jfp_sensor_interface::client;
+use jfp_sensor_interface::config::{self, Config, Profile};
 use jfp_sensor_interface::daemon::{query_status, watch_atoms_with_key, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::setup;
+use jfp_sensor_interface::signing::SensorKey;
 use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, JfpBox, ProofChain, SpatialPayload};
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
@@ -28,12 +32,15 @@ struct Cli {
 enum Command {
     /// Check the environment, prepare the model and install the agent skill.
     Setup(SetupArgs),
+    /// Generate a commented ~/.config/jfp-sensor/config.toml starter file.
+    #[command(name = "init-config")]
+    InitConfig(InitConfigArgs),
     /// Start the camera sensor in the background (same options as `run`).
     Start(RunArgs),
     /// Stop a background sensor started with `jfp-sensor start`.
     Stop,
     /// Report whether the background sensor is running.
-    Status,
+    Status(StatusArgs),
     /// Capture frames, detect objects, emit signed atoms, serve the agent socket.
     /// This is also what runs when you start `jfp-sensor` with no arguments.
     Run(RunArgs),
@@ -61,31 +68,77 @@ struct SetupArgs {
     no_skill: bool,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Observe,
+    #[value(name = "desk-demo")]
+    DeskDemo,
+    Guard,
+}
+
+impl From<ProfileArg> for Profile {
+    fn from(value: ProfileArg) -> Self {
+        match value {
+            ProfileArg::Observe => Profile::Observe,
+            ProfileArg::DeskDemo => Profile::DeskDemo,
+            ProfileArg::Guard => Profile::Guard,
+        }
+    }
+}
+
 #[derive(Args)]
+struct InitConfigArgs {
+    /// Starter profile to write (observe, desk-demo, or guard).
+    #[arg(long, value_enum, default_value_t = ProfileArg::Observe)]
+    profile: ProfileArg,
+    /// Overwrite an existing config.toml.
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Args)]
+struct StatusArgs {
+    /// Emit sensor status as JSON (for scripts and shell plugins).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Default)]
 struct RunArgs {
+    /// Optional TOML config file (default: ~/.config/jfp-sensor/config.toml if present).
+    #[arg(long)]
+    config: Option<PathBuf>,
     /// Camera device (/dev/video0), RTSP URL, or video file. If omitted, the
     /// first /dev/video* device is auto-detected.
     #[arg(long)]
     source: Option<String>,
-    #[arg(long, default_value = "cam-01")]
-    camera_id: String,
-    /// Detector: yolo (ONNX model) or motion (no model needed).
-    #[arg(long, default_value = "yolo")]
-    detector: String,
+    /// Camera identifier (default: cam-01).
+    #[arg(long)]
+    camera_id: Option<String>,
+    /// Detector: yolo (ONNX model) or motion (no model needed; default: yolo).
+    #[arg(long)]
+    detector: Option<String>,
     /// Path to yolov8n.onnx (default: models/yolov8n.onnx or auto-download).
     #[arg(long)]
     model: Option<PathBuf>,
     /// Do not download the detector model automatically; use motion fallback.
     #[arg(long)]
     no_download: bool,
-    #[arg(long, default_value_t = 2.0)]
-    fps: f32,
-    #[arg(long, default_value_t = 640)]
-    width: u32,
-    #[arg(long, default_value_t = 360)]
-    height: u32,
-    #[arg(long = "min-confidence", default_value_t = 0.7)]
-    min_confidence: f32,
+    /// Detection frame rate in FPS (default: 2.0).
+    #[arg(long)]
+    fps: Option<f32>,
+    /// Capture frame width (default: 640).
+    #[arg(long)]
+    width: Option<u32>,
+    /// Capture frame height (default: 360).
+    #[arg(long)]
+    height: Option<u32>,
+    /// Minimum confidence threshold in [0.0, 1.0] (default: 0.7).
+    #[arg(long = "min-confidence")]
+    min_confidence: Option<f32>,
+    /// Stationary track_update heartbeat interval in seconds (default: 10).
+    #[arg(long = "heartbeat-seconds")]
+    heartbeat_seconds: Option<u64>,
     /// Proof-chain JSONL log path (default: jfp-sensor-proof.jsonl for `run`,
     /// or `<data_dir>/jfp-sensor-proof.jsonl` for `start`).
     #[arg(long)]
@@ -94,8 +147,9 @@ struct RunArgs {
     /// or `<data_dir>/sensor.key` for `start`).
     #[arg(long)]
     key_file: Option<PathBuf>,
-    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
-    socket: PathBuf,
+    /// Agent Unix socket path (default: $XDG_RUNTIME_DIR/jfp-sensor.sock or /tmp/jfp-sensor.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
     /// Play a video file at real-time speed.
     #[arg(long)]
     realtime: bool,
@@ -113,30 +167,6 @@ struct RunArgs {
     no_gestures: bool,
 }
 
-impl Default for RunArgs {
-    fn default() -> Self {
-        Self {
-            source: None,
-            camera_id: "cam-01".to_string(),
-            detector: "yolo".to_string(),
-            model: None,
-            no_download: false,
-            fps: 2.0,
-            width: 640,
-            height: 360,
-            min_confidence: 0.7,
-            proof_log: None,
-            key_file: None,
-            socket: PathBuf::from(jfp_sensor_interface::client::DEFAULT_SOCKET),
-            realtime: false,
-            loop_file: false,
-            max_frames: 0,
-            quiet: false,
-            no_gestures: false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, ValueEnum)]
 enum OutputFormat {
     Json,
@@ -146,8 +176,9 @@ enum OutputFormat {
 
 #[derive(Args)]
 struct LatestArgs {
-    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
-    socket: PathBuf,
+    /// Sensor Unix socket (default: config.toml or $XDG_RUNTIME_DIR/jfp-sensor.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
     #[arg(long, default_value_t = 10.0)]
     seconds: f64,
     #[arg(long)]
@@ -165,8 +196,9 @@ struct LatestArgs {
 
 #[derive(Args)]
 struct WatchArgs {
-    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
-    socket: PathBuf,
+    /// Sensor Unix socket (default: config.toml or $XDG_RUNTIME_DIR/jfp-sensor.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
     #[arg(long)]
     label: Option<String>,
     #[arg(long)]
@@ -182,9 +214,9 @@ struct WatchArgs {
 
 #[derive(Args)]
 struct SenseArgs {
-    /// Socket to query.
-    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
-    socket: PathBuf,
+    /// Socket to query (default: config.toml or $XDG_RUNTIME_DIR/jfp-sensor.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
     /// How far back to look, in seconds.
     #[arg(long, default_value_t = 10.0)]
     seconds: f64,
@@ -203,9 +235,9 @@ struct SenseArgs {
 
 #[derive(Args)]
 struct McpArgs {
-    /// Sensor Unix socket to query.
-    #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
-    socket: PathBuf,
+    /// Sensor Unix socket to query (default: config.toml or $XDG_RUNTIME_DIR/jfp-sensor.sock).
+    #[arg(long)]
+    socket: Option<PathBuf>,
     /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
     #[arg(long = "key-id")]
     key_id: Option<String>,
@@ -253,19 +285,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         Command::Demo => run_demo(),
         Command::Setup(args) => run_setup(args),
+        Command::InitConfig(args) => run_init_config(args),
         Command::Start(args) => run_start(args),
         Command::Stop => run_stop(),
-        Command::Status => run_status(),
+        Command::Status(args) => run_status(args),
         Command::Run(args) => {
             install_signal_handlers();
-            let source = args.source.clone().or_else(detect_camera).ok_or_else(|| {
+            let cfg = load_run_config(args.config.as_deref())?;
+            let resolved = resolve_run_settings(&args, &cfg, None);
+            let source = resolved.source.or_else(detect_camera).ok_or_else(|| {
                 "no camera found (/dev/video*). Connect a webcam, or pass \
                      --source <device|video file|rtsp://...>; run `jfp-sensor setup` \
                      to check your environment"
                     .to_string()
             })?;
-            let (detector, model) = if args.detector == "yolo" {
-                match &args.model {
+            let (detector, model) = if resolved.detector == "yolo" {
+                match &resolved.model {
                     Some(path) => ("yolo".to_string(), Some(path.clone())),
                     None => match setup::resolve_model(None, !args.no_download)? {
                         Some(path) => ("yolo".to_string(), Some(path)),
@@ -273,45 +308,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 }
             } else {
-                (args.detector.clone(), args.model.clone())
+                (resolved.detector, resolved.model)
             };
-            let proof_log = args
-                .proof_log
-                .unwrap_or_else(|| PathBuf::from("jfp-sensor-proof.jsonl"));
-            let key_file = args.key_file.unwrap_or_else(|| PathBuf::from("sensor.key"));
-            let socket = args.socket.clone();
+            let socket = resolved.socket;
             let _ = write_state(std::process::id(), &socket);
             let result = run(RunConfig {
                 source,
-                camera_id: args.camera_id,
+                camera_id: resolved.camera_id,
                 model,
                 detector,
-                fps: args.fps,
-                width: args.width,
-                height: args.height,
-                min_confidence: args.min_confidence,
-                proof_log,
-                key_file,
+                fps: resolved.fps,
+                width: resolved.width,
+                height: resolved.height,
+                min_confidence: resolved.min_confidence,
+                thresholds: cfg.thresholds,
+                heartbeat_seconds: resolved.heartbeat_seconds,
+                proof_log: resolved.proof_log,
+                key_file: resolved.key_file,
                 socket: Some(socket),
                 realtime: args.realtime,
                 loop_file: args.loop_file,
                 max_frames: args.max_frames,
                 quiet: args.quiet,
                 emit_stdout: !args.quiet,
-                gestures: !args.no_gestures,
+                gestures: resolved.gestures,
             });
             remove_state_if_owned();
             result?;
             Ok(())
         }
         Command::Latest(args) => {
+            let socket = resolve_client_socket(args.socket)?;
             let query = jfp_sensor_interface::client::Query {
                 label: args.label,
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
             let atoms = jfp_sensor_interface::client::query_with_key(
-                &args.socket.display().to_string(),
+                &socket.display().to_string(),
                 args.seconds,
                 &query,
                 args.key_id.as_deref(),
@@ -320,24 +354,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Watch(args) => {
+            let socket = resolve_client_socket(args.socket)?;
             let filter = Filter {
                 label: args.label,
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
-            watch_atoms_with_key(&args.socket, &filter, args.key_id.as_deref(), |atom| {
+            watch_atoms_with_key(&socket, &filter, args.key_id.as_deref(), |atom| {
                 let _ = print_atoms(std::slice::from_ref(atom), args.format);
             })?;
             Ok(())
         }
         Command::Sense(args) => {
+            let socket = resolve_client_socket(args.socket)?;
             let query = jfp_sensor_interface::client::Query {
                 label: args.label,
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
             let atoms = jfp_sensor_interface::client::query_with_key(
-                &args.socket.display().to_string(),
+                &socket.display().to_string(),
                 args.seconds,
                 &query,
                 args.key_id.as_deref(),
@@ -346,7 +382,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::Mcp(args) => {
-            jfp_sensor_interface::mcp::serve_with_key(args.socket, args.key_id)?;
+            let socket = resolve_client_socket(args.socket)?;
+            jfp_sensor_interface::mcp::serve_with_key(socket, args.key_id)?;
             Ok(())
         }
         Command::Verify(args) => {
@@ -489,31 +526,127 @@ fn last_log_line(path: &Path) -> Option<String> {
         .map(|line| line.trim().to_string())
 }
 
-fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
-    if let Some(source) = &args.source {
+#[derive(Debug, PartialEq)]
+struct ResolvedRunSettings {
+    source: Option<String>,
+    camera_id: String,
+    detector: String,
+    model: Option<PathBuf>,
+    fps: f32,
+    width: u32,
+    height: u32,
+    min_confidence: f32,
+    heartbeat_seconds: u64,
+    gestures: bool,
+    proof_log: PathBuf,
+    key_file: PathBuf,
+    socket: PathBuf,
+}
+
+fn load_run_config(explicit: Option<&Path>) -> Result<Config, String> {
+    match explicit {
+        Some(path) => config::load_from_path(path),
+        None => config::load_default(),
+    }
+}
+
+fn resolve_client_socket(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(socket) = explicit {
+        return Ok(socket);
+    }
+    let cfg = config::load_default()?;
+    Ok(cfg
+        .sensor
+        .socket
+        .unwrap_or_else(client::default_socket_path))
+}
+
+fn resolve_run_settings(
+    args: &RunArgs,
+    cfg: &Config,
+    start_data_dir: Option<&Path>,
+) -> ResolvedRunSettings {
+    let default_proof = start_data_dir
+        .map(|dir| dir.join("jfp-sensor-proof.jsonl"))
+        .unwrap_or_else(|| PathBuf::from("jfp-sensor-proof.jsonl"));
+    let default_key = start_data_dir
+        .map(|dir| dir.join("sensor.key"))
+        .unwrap_or_else(|| PathBuf::from("sensor.key"));
+    let gestures = if args.no_gestures {
+        false
+    } else {
+        cfg.sensor.gestures.unwrap_or(true)
+    };
+    ResolvedRunSettings {
+        source: args.source.clone().or_else(|| cfg.sensor.source.clone()),
+        camera_id: args
+            .camera_id
+            .clone()
+            .or_else(|| cfg.sensor.camera_id.clone())
+            .unwrap_or_else(|| "cam-01".to_string()),
+        detector: args
+            .detector
+            .clone()
+            .or_else(|| cfg.sensor.detector.clone())
+            .unwrap_or_else(|| "yolo".to_string()),
+        model: args.model.clone().or_else(|| cfg.sensor.model.clone()),
+        fps: args.fps.or(cfg.sensor.fps).unwrap_or(2.0),
+        width: args.width.or(cfg.sensor.width).unwrap_or(640),
+        height: args.height.or(cfg.sensor.height).unwrap_or(360),
+        min_confidence: args
+            .min_confidence
+            .or(cfg.sensor.min_confidence)
+            .unwrap_or(0.7),
+        heartbeat_seconds: args
+            .heartbeat_seconds
+            .or(cfg.sensor.heartbeat_seconds)
+            .unwrap_or(10),
+        gestures,
+        proof_log: args
+            .proof_log
+            .clone()
+            .or_else(|| cfg.sensor.proof_log.clone())
+            .unwrap_or(default_proof),
+        key_file: args
+            .key_file
+            .clone()
+            .or_else(|| cfg.sensor.key_file.clone())
+            .unwrap_or(default_key),
+        socket: args
+            .socket
+            .clone()
+            .or_else(|| cfg.sensor.socket.clone())
+            .unwrap_or_else(client::default_socket_path),
+    }
+}
+
+fn append_run_args(command: &mut ProcessCommand, args: &RunArgs, resolved: &ResolvedRunSettings) {
+    if let Some(cfg) = &args.config {
+        command.arg("--config").arg(cfg);
+    }
+    if let Some(source) = &resolved.source {
         command.arg("--source").arg(source);
     }
-    command.arg("--camera-id").arg(&args.camera_id);
-    command.arg("--detector").arg(&args.detector);
-    if let Some(model) = &args.model {
+    command.arg("--camera-id").arg(&resolved.camera_id);
+    command.arg("--detector").arg(&resolved.detector);
+    if let Some(model) = &resolved.model {
         command.arg("--model").arg(model);
     }
     if args.no_download {
         command.arg("--no-download");
     }
-    command.arg("--fps").arg(args.fps.to_string());
-    command.arg("--width").arg(args.width.to_string());
-    command.arg("--height").arg(args.height.to_string());
+    command.arg("--fps").arg(resolved.fps.to_string());
+    command.arg("--width").arg(resolved.width.to_string());
+    command.arg("--height").arg(resolved.height.to_string());
     command
         .arg("--min-confidence")
-        .arg(args.min_confidence.to_string());
-    if let Some(proof_log) = &args.proof_log {
-        command.arg("--proof-log").arg(proof_log);
-    }
-    if let Some(key_file) = &args.key_file {
-        command.arg("--key-file").arg(key_file);
-    }
-    command.arg("--socket").arg(&args.socket);
+        .arg(resolved.min_confidence.to_string());
+    command
+        .arg("--heartbeat-seconds")
+        .arg(resolved.heartbeat_seconds.to_string());
+    command.arg("--proof-log").arg(&resolved.proof_log);
+    command.arg("--key-file").arg(&resolved.key_file);
+    command.arg("--socket").arg(&resolved.socket);
     if args.realtime {
         command.arg("--realtime");
     }
@@ -524,21 +657,21 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
     if args.quiet {
         command.arg("--quiet");
     }
-    if args.no_gestures {
+    if !resolved.gestures {
         command.arg("--no-gestures");
     }
 }
 
-fn resolve_start_paths(args: &mut RunArgs, data_dir: &Path) {
-    if args.proof_log.is_none() {
-        args.proof_log = Some(data_dir.join("jfp-sensor-proof.jsonl"));
-    }
-    if args.key_file.is_none() {
-        args.key_file = Some(data_dir.join("sensor.key"));
-    }
+fn run_init_config(args: InitConfigArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let path = config::config_path()?;
+    let profile: Profile = args.profile.into();
+    config::write_init_config(&path, profile, args.force)?;
+    println!("Wrote config to {}", path.display());
+    println!("Edit it to customize [sensor] or [thresholds]; CLI flags always override it.");
+    Ok(())
 }
 
-fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
+fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = state_path() {
         if let Some((pid, socket)) = read_state(&path) {
             if sensor_process_alive(pid) {
@@ -551,10 +684,8 @@ fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
             let _ = std::fs::remove_file(&path);
         }
     }
-    if args.socket.exists() {
-        let _ = std::fs::remove_file(&args.socket);
-    }
 
+    let cfg = load_run_config(args.config.as_deref())?;
     let data_dir = setup::data_dir()?;
     std::fs::create_dir_all(&data_dir).map_err(|error| {
         format!(
@@ -562,7 +693,10 @@ fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
             data_dir.display()
         )
     })?;
-    resolve_start_paths(&mut args, &data_dir);
+    let resolved = resolve_run_settings(&args, &cfg, Some(&data_dir));
+    if resolved.socket.exists() {
+        let _ = std::fs::remove_file(&resolved.socket);
+    }
     let log_path = data_dir.join("jfp-sensor.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -577,7 +711,7 @@ fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut command = ProcessCommand::new(exe);
     command.arg("run");
-    append_run_args(&mut command, &args);
+    append_run_args(&mut command, &args, &resolved);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
@@ -591,14 +725,14 @@ fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
         .spawn()
         .map_err(|error| format!("cannot start sensor in background: {error}"))?;
     let pid = child.id();
-    write_state(pid, &args.socket)?;
+    write_state(pid, &resolved.socket)?;
 
     let deadline = Instant::now() + Duration::from_secs(15);
-    while process_alive(pid) && !args.socket.exists() && Instant::now() < deadline {
+    while process_alive(pid) && !resolved.socket.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     if !process_alive(pid) {
-        let _ = std::fs::remove_file(&args.socket);
+        let _ = std::fs::remove_file(&resolved.socket);
         if let Some(path) = state_path() {
             let _ = std::fs::remove_file(path);
         }
@@ -613,15 +747,11 @@ fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("jfp-sensor started in background (pid {pid})");
-    println!("  socket: {}", args.socket.display());
-    if let Some(proof_log) = &args.proof_log {
-        println!("  proof:  {}", proof_log.display());
-    }
-    if let Some(key_file) = &args.key_file {
-        println!("  key:    {}", key_file.display());
-    }
-    if args.socket.exists() {
-        if let Ok(status) = query_status(&args.socket) {
+    println!("  socket: {}", resolved.socket.display());
+    println!("  proof:  {}", resolved.proof_log.display());
+    println!("  key:    {}", resolved.key_file.display());
+    if resolved.socket.exists() {
+        if let Ok(status) = query_status(&resolved.socket) {
             if let Some(key_id) = status.key_id {
                 println!("  key_id: {key_id}");
             }
@@ -695,35 +825,104 @@ fn run_stop() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_status() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(path) = state_path() else {
-        println!("jfp-sensor is not running");
-        return Ok(());
-    };
-    match read_state(&path) {
+#[derive(Debug, Serialize)]
+struct StatusJson {
+    running: bool,
+    pid: Option<u32>,
+    socket: String,
+    key_id: Option<String>,
+    proof_log: Option<String>,
+    buffered_atoms: Option<usize>,
+    detector: Option<String>,
+    camera_id: Option<String>,
+}
+
+fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let default_socket = resolve_client_socket(None)
+        .unwrap_or_else(|_| client::default_socket_path())
+        .display()
+        .to_string();
+
+    let state = state_path().and_then(|path| read_state(&path));
+    match state {
         Some((pid, socket)) if sensor_process_alive(pid) => {
+            let live = if socket.exists() {
+                query_status(&socket).ok()
+            } else {
+                None
+            };
+            if args.json {
+                let report = StatusJson {
+                    running: true,
+                    pid: Some(pid),
+                    socket: socket.display().to_string(),
+                    key_id: live.as_ref().and_then(|s| s.key_id.clone()),
+                    proof_log: live.as_ref().and_then(|s| s.proof_log.clone()),
+                    buffered_atoms: live.as_ref().map(|s| s.buffered_atoms),
+                    detector: live.as_ref().and_then(|s| s.detector.clone()),
+                    camera_id: live.as_ref().and_then(|s| s.camera_id.clone()),
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
             let socket_state = if socket.exists() {
                 format!("socket {}", socket.display())
             } else {
                 format!("socket not ready ({})", socket.display())
             };
             println!("jfp-sensor is running (pid {pid}, {socket_state})");
-            if socket.exists() {
-                if let Ok(status) = query_status(&socket) {
-                    if let Some(key_id) = status.key_id {
-                        println!("  key_id:    {key_id}");
-                    }
-                    if let Some(proof_log) = status.proof_log {
-                        println!("  proof_log: {proof_log}");
-                    }
+            if let Some(status) = live {
+                if let Some(key_id) = status.key_id {
+                    println!("  key_id:    {key_id}");
+                }
+                if let Some(proof_log) = status.proof_log {
+                    println!("  proof_log: {proof_log}");
+                }
+                if let Some(detector) = status.detector {
+                    println!("  detector:  {detector}");
+                }
+                if let Some(camera_id) = status.camera_id {
+                    println!("  camera_id: {camera_id}");
                 }
             }
         }
-        Some((_, socket)) => println!(
-            "jfp-sensor is not running (stale state for socket {})",
-            socket.display()
-        ),
-        None => println!("jfp-sensor is not running"),
+        Some((_, socket)) => {
+            if args.json {
+                let report = StatusJson {
+                    running: false,
+                    pid: None,
+                    socket: socket.display().to_string(),
+                    key_id: None,
+                    proof_log: None,
+                    buffered_atoms: None,
+                    detector: None,
+                    camera_id: None,
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!(
+                "jfp-sensor is not running (stale state for socket {})",
+                socket.display()
+            );
+        }
+        None => {
+            if args.json {
+                let report = StatusJson {
+                    running: false,
+                    pid: None,
+                    socket: default_socket,
+                    key_id: None,
+                    proof_log: None,
+                    buffered_atoms: None,
+                    detector: None,
+                    camera_id: None,
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
+            println!("jfp-sensor is not running");
+        }
     }
     Ok(())
 }
@@ -777,7 +976,8 @@ fn run_setup(args: SetupArgs) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
-    let atom = Atom::new(
+    let key = SensorKey::generate_ephemeral();
+    let mut atom = Atom::new(
         Utc::now(),
         SpatialPayload {
             pos: [12.5, -4.0, 1.25],
@@ -790,10 +990,11 @@ fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
             noise: 0.03,
         },
         AtomAuth {
-            signature: "00".repeat(32),
+            signature: String::new(),
             key_id: String::new(),
         },
     )?;
+    key.sign_atom(&mut atom)?;
 
     let accepted = JfpBox::default().accept(atom)?;
     let proof_path = std::env::temp_dir().join("jfp-sensor-interface-proof.jsonl");
@@ -808,7 +1009,8 @@ fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_sensor_cmdline, resolve_start_paths, RunArgs};
+    use super::{is_sensor_cmdline, resolve_run_settings, RunArgs};
+    use jfp_sensor_interface::config::{Config, SensorConfig};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -823,24 +1025,65 @@ mod tests {
     #[test]
     fn start_defaults_key_and_proof_log_into_data_dir_unless_explicit() {
         let data_dir = Path::new("/tmp/jfp-test-data");
-        let mut defaults = RunArgs::default();
-        resolve_start_paths(&mut defaults, data_dir);
-        assert_eq!(
-            defaults.proof_log,
-            Some(data_dir.join("jfp-sensor-proof.jsonl"))
-        );
-        assert_eq!(defaults.key_file, Some(data_dir.join("sensor.key")));
+        let empty = Config::default();
 
-        let mut explicit = RunArgs {
+        let defaults = resolve_run_settings(&RunArgs::default(), &empty, Some(data_dir));
+        assert_eq!(defaults.proof_log, data_dir.join("jfp-sensor-proof.jsonl"));
+        assert_eq!(defaults.key_file, data_dir.join("sensor.key"));
+
+        let explicit_args = RunArgs {
             proof_log: Some(PathBuf::from("/custom/proof.jsonl")),
             key_file: Some(PathBuf::from("/custom/sensor.key")),
             ..RunArgs::default()
         };
-        resolve_start_paths(&mut explicit, data_dir);
-        assert_eq!(
-            explicit.proof_log,
-            Some(PathBuf::from("/custom/proof.jsonl"))
+        let explicit = resolve_run_settings(&explicit_args, &empty, Some(data_dir));
+        assert_eq!(explicit.proof_log, PathBuf::from("/custom/proof.jsonl"));
+        assert_eq!(explicit.key_file, PathBuf::from("/custom/sensor.key"));
+    }
+
+    #[test]
+    fn cli_flags_override_config_toml_values() {
+        let cfg = Config {
+            sensor: SensorConfig {
+                source: Some("/dev/video2".to_string()),
+                camera_id: Some("desk-cam".to_string()),
+                detector: Some("motion".to_string()),
+                fps: Some(4.0),
+                min_confidence: Some(0.8),
+                gestures: Some(false),
+                heartbeat_seconds: Some(30),
+                socket: Some(PathBuf::from("/tmp/from-config.sock")),
+                ..SensorConfig::default()
+            },
+            ..Config::default()
+        };
+
+        let from_cfg = resolve_run_settings(&RunArgs::default(), &cfg, None);
+        assert_eq!(from_cfg.source.as_deref(), Some("/dev/video2"));
+        assert_eq!(from_cfg.camera_id, "desk-cam");
+        assert_eq!(from_cfg.detector, "motion");
+        assert_eq!(from_cfg.fps, 4.0);
+        assert_eq!(from_cfg.min_confidence, 0.8);
+        assert!(!from_cfg.gestures);
+        assert_eq!(from_cfg.heartbeat_seconds, 30);
+        assert_eq!(from_cfg.socket, PathBuf::from("/tmp/from-config.sock"));
+
+        let cli_override = resolve_run_settings(
+            &RunArgs {
+                source: Some("/dev/video0".to_string()),
+                camera_id: Some("cli-cam".to_string()),
+                fps: Some(1.0),
+                heartbeat_seconds: Some(5),
+                socket: Some(PathBuf::from("/tmp/from-cli.sock")),
+                ..RunArgs::default()
+            },
+            &cfg,
+            None,
         );
-        assert_eq!(explicit.key_file, Some(PathBuf::from("/custom/sensor.key")));
+        assert_eq!(cli_override.source.as_deref(), Some("/dev/video0"));
+        assert_eq!(cli_override.camera_id, "cli-cam");
+        assert_eq!(cli_override.fps, 1.0);
+        assert_eq!(cli_override.heartbeat_seconds, 5);
+        assert_eq!(cli_override.socket, PathBuf::from("/tmp/from-cli.sock"));
     }
 }

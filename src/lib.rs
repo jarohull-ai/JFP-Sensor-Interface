@@ -12,6 +12,7 @@
 
 pub mod capture;
 pub mod client;
+pub mod config;
 pub mod daemon;
 pub mod detector;
 pub mod gesture;
@@ -112,6 +113,7 @@ pub enum ValidationError {
     ConfidenceTooLow { actual: u32, minimum: u32 },
     MissingSignature,
     InvalidSignatureEncoding,
+    InvalidSignature(String),
     EmptySourceId,
 }
 
@@ -126,6 +128,9 @@ impl std::fmt::Display for ValidationError {
             }
             Self::MissingSignature => write!(f, "auth.signature is empty"),
             Self::InvalidSignatureEncoding => write!(f, "auth.signature is not valid hex"),
+            Self::InvalidSignature(reason) => {
+                write!(f, "signature verification failed: {reason}")
+            }
             Self::EmptySourceId => write!(f, "metadata.source_id is empty"),
         }
     }
@@ -179,6 +184,7 @@ impl Atom {
         if hex::decode(self.auth.signature.trim()).is_err() {
             return Err(ValidationError::InvalidSignatureEncoding);
         }
+        crate::signing::verify_atom_signature(self).map_err(ValidationError::InvalidSignature)?;
         Ok(())
     }
 
@@ -240,6 +246,7 @@ pub struct DetectorOutput {
     pub source_id: String,
     pub noise: f32,
     pub signature_hex: String,
+    pub key_id: String,
 }
 
 pub trait Detector {
@@ -280,7 +287,7 @@ impl<D: Detector> UniversalBridge<D> {
             },
             AtomAuth {
                 signature: output.signature_hex,
-                key_id: String::new(),
+                key_id: output.key_id,
             },
         )
         .map_err(BridgeError::AtomSerialization)?;
@@ -448,7 +455,8 @@ mod tests {
     }
 
     fn camera_atom(confidence: f32) -> Atom {
-        Atom::new(
+        let key = signing::SensorKey::generate_ephemeral();
+        let mut atom = Atom::new(
             Utc::now(),
             SpatialPayload {
                 pos: [1.0, 2.0, 3.0],
@@ -461,11 +469,13 @@ mod tests {
                 noise: 0.02,
             },
             AtomAuth {
-                signature: "00".repeat(32),
-                key_id: "test-key".into(),
+                signature: String::new(),
+                key_id: String::new(),
             },
         )
-        .expect("dummy atom serializes")
+        .expect("dummy atom serializes");
+        key.sign_atom(&mut atom).expect("sign dummy atom");
+        atom
     }
 
     #[test]
@@ -499,23 +509,43 @@ mod tests {
     #[test]
     fn universal_bridge_gates_and_proves_external_output() {
         let dir = tempfile::tempdir().unwrap();
-        let detector = DummyDetector {
-            outputs: VecDeque::from([DetectorOutput {
-                timestamp: Utc::now(),
-                payload: AtomPayload::Sonic(SonicPayload {
-                    sample_rate_hz: 16_000,
-                    channels: 1,
-                    window_size: 1024,
-                    hop_size: 256,
-                    dominant_frequency_hz: 440.0,
-                    rms: 0.4,
-                    spectral_centroid_hz: 520.0,
-                    event_label: "tone".into(),
-                }),
+        let key = signing::SensorKey::generate_ephemeral();
+        let timestamp = Utc::now();
+        let payload = AtomPayload::Sonic(SonicPayload {
+            sample_rate_hz: 16_000,
+            channels: 1,
+            window_size: 1024,
+            hop_size: 256,
+            dominant_frequency_hz: 440.0,
+            rms: 0.4,
+            spectral_centroid_hz: 520.0,
+            event_label: "tone".into(),
+        });
+        let mut signed = Atom::from_payload(
+            timestamp,
+            payload.clone(),
+            AtomMetadata {
                 confidence: 0.91,
                 source_id: "sound:dummy".into(),
                 noise: 0.03,
-                signature_hex: "11".repeat(32),
+            },
+            AtomAuth {
+                signature: String::new(),
+                key_id: String::new(),
+            },
+        )
+        .unwrap();
+        key.sign_atom(&mut signed).unwrap();
+
+        let detector = DummyDetector {
+            outputs: VecDeque::from([DetectorOutput {
+                timestamp,
+                payload,
+                confidence: 0.91,
+                source_id: "sound:dummy".into(),
+                noise: 0.03,
+                signature_hex: signed.auth.signature,
+                key_id: signed.auth.key_id,
             }]),
         };
         let mut bridge = UniversalBridge::new(
@@ -526,6 +556,55 @@ mod tests {
         let atom = bridge.next_atom().unwrap().unwrap();
         assert!(matches!(atom.payload, AtomPayload::Sonic(_)));
         assert_eq!(bridge.next_atom().unwrap(), None);
+    }
+
+    #[test]
+    fn jfp_box_rejects_forged_hex_signature() {
+        let mut atom = camera_atom(0.9);
+        atom.auth.signature = "11".repeat(64);
+        assert!(matches!(
+            JfpBox::default().accept(atom),
+            Err(ValidationError::InvalidSignature(_))
+        ));
+    }
+
+    #[test]
+    fn universal_bridge_rejects_forged_signature_and_does_not_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let proof_path = dir.path().join("proof.jsonl");
+        let key = signing::SensorKey::generate_ephemeral();
+        let detector = DummyDetector {
+            outputs: VecDeque::from([DetectorOutput {
+                timestamp: Utc::now(),
+                payload: AtomPayload::Spatial(SpatialPayload {
+                    pos: [1.0, 2.0, 3.0],
+                    vector: [0.0, 0.0, 1.0],
+                    label: "forged".into(),
+                }),
+                confidence: 0.95,
+                source_id: "camera:forged".into(),
+                noise: 0.0,
+                signature_hex: "aa".repeat(64),
+                key_id: key.public_key_hex(),
+            }]),
+        };
+        let mut bridge = UniversalBridge::new(
+            detector,
+            JfpBox::default(),
+            ProofChain::new(&proof_path, "0".repeat(64)),
+        );
+        let err = bridge.next_atom().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BridgeError::Validation(ValidationError::InvalidSignature(_))
+            ),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !proof_path.exists(),
+            "forged atom must never be written to the proof log"
+        );
     }
 
     #[test]
