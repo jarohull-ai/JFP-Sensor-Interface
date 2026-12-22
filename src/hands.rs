@@ -38,8 +38,10 @@ const DIR_WINDOW_SECONDS: f32 = 0.75;
 const DIR_GAP_SECONDS: f32 = 0.40;
 const DIR_COOLDOWN_SECONDS: f32 = 1.5;
 const DIR_MIN_SAMPLES: usize = 3;
-const DIR_MIN_SPAN: f32 = 0.16;
+const DIR_MIN_SPAN: f32 = 0.15;
 const DIR_AXIS_RATIO: f32 = 1.5;
+const DIR_FAST_MIN_SPAN: f32 = 0.18;
+const DIR_FAST_AXIS_RATIO: f32 = 1.6;
 const DIR_STEP_EPSILON: f32 = 0.008;
 
 /// A single 3D hand landmark in normalized image coordinates (`x, y` in `[0, 1]`,
@@ -222,7 +224,7 @@ impl HandGestureTracker {
                 return None;
             }
         }
-        if self.trail.len() < DIR_MIN_SAMPLES {
+        if self.trail.len() < 2 {
             return None;
         }
 
@@ -231,10 +233,14 @@ impl HandGestureTracker {
         let net_dx = last.x - first.x;
         let net_dy = last.y - first.y;
 
-        let horizontal =
-            net_dx.abs() >= DIR_MIN_SPAN && net_dx.abs() >= net_dy.abs() * DIR_AXIS_RATIO;
-        let vertical =
-            net_dy.abs() >= DIR_MIN_SPAN && net_dy.abs() >= net_dx.abs() * DIR_AXIS_RATIO;
+        let (min_span, axis_ratio) = if self.trail.len() >= DIR_MIN_SAMPLES {
+            (DIR_MIN_SPAN, DIR_AXIS_RATIO)
+        } else {
+            (DIR_FAST_MIN_SPAN, DIR_FAST_AXIS_RATIO)
+        };
+
+        let horizontal = net_dx.abs() >= min_span && net_dx.abs() >= net_dy.abs() * axis_ratio;
+        let vertical = net_dy.abs() >= min_span && net_dy.abs() >= net_dx.abs() * axis_ratio;
         if !horizontal && !vertical {
             return None;
         }
@@ -431,6 +437,7 @@ pub struct HandGestureDetector {
     hand_session: ort::session::Session,
     anchors: Vec<[f32; 2]>,
     tracker: HandGestureTracker,
+    last_frame_had_hand: bool,
 }
 
 impl HandGestureDetector {
@@ -467,6 +474,7 @@ impl HandGestureDetector {
             hand_session,
             anchors: generate_palm_anchors(),
             tracker: HandGestureTracker::new(fps),
+            last_frame_had_hand: false,
         })
     }
 
@@ -474,7 +482,13 @@ impl HandGestureDetector {
     /// RGB frame.
     pub fn update(&mut self, frame: &Frame) -> Result<Vec<GestureDetection>, String> {
         let pose = self.detect_primary_hand(frame)?;
+        self.last_frame_had_hand = pose.is_some();
         Ok(self.tracker.update(pose.as_ref()))
+    }
+
+    /// Returns `true` when the most recent [`Self::update`] call located a hand.
+    pub fn last_frame_had_hand(&self) -> bool {
+        self.last_frame_had_hand
     }
 
     /// Detect the highest-confidence hand and its 21 landmarks in `frame`.
@@ -1105,5 +1119,32 @@ mod tests {
         // Holding open_palm immediately after swipe within 0.5s guard must NOT emit open_palm yet.
         let steady = synthetic_hand(0.55, 0.5, true, true, true, true, "open");
         assert!(swipe_tracker.update(Some(&steady)).is_empty());
+    }
+
+    #[test]
+    fn recognizes_fast_two_sample_swipe_at_4fps_without_triggering_on_small_twitch() {
+        let mut tracker = HandGestureTracker::new(4.0);
+        // Small 2-frame horizontal shift (0.10 < 0.18) must NOT trigger.
+        let p0 = synthetic_hand(0.50, 0.50, true, true, true, true, "open");
+        let p1 = synthetic_hand(0.40, 0.50, true, true, true, true, "open");
+        assert!(tracker.update(Some(&p0)).is_empty());
+        assert!(tracker.update(Some(&p1)).is_empty());
+
+        // Crisp 2-frame swipe across frame (0.23 >= 0.18) fires immediately.
+        let mut left_tracker = HandGestureTracker::new(4.0);
+        let l0 = synthetic_hand(0.65, 0.50, true, true, true, true, "open");
+        let l1 = synthetic_hand(0.42, 0.50, true, true, true, true, "open");
+        assert!(left_tracker.update(Some(&l0)).is_empty());
+        let left_hits = left_tracker.update(Some(&l1));
+        assert_eq!(left_hits.len(), 1);
+        assert_eq!(left_hits[0].label, "swipe_left");
+
+        let mut right_tracker = HandGestureTracker::new(4.0);
+        let r0 = synthetic_hand(0.35, 0.50, true, true, true, true, "open");
+        let r1 = synthetic_hand(0.58, 0.50, true, true, true, true, "open");
+        assert!(right_tracker.update(Some(&r0)).is_empty());
+        let right_hits = right_tracker.update(Some(&r1));
+        assert_eq!(right_hits.len(), 1);
+        assert_eq!(right_hits[0].label, "swipe_right");
     }
 }

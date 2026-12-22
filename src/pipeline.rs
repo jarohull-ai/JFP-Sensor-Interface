@@ -242,6 +242,9 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     }
     let source_id = format!("camera:{}", config.camera_id);
 
+    let hand_wave_suppress_frames = (capture_fps * 1.5).round().max(1.0) as u64;
+    let mut last_hand_seen_frame: Option<u64> = None;
+
     let (mut frames, mut atoms, mut skipped) = (0u64, 0u64, 0u64);
     while !stop_requested() {
         let Some(frame) = capture.next_frame()? else {
@@ -252,42 +255,14 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         let frame_sha256 = frame.sha256_hex();
         let frame_id = format!("{}:f-{:06}", config.camera_id, frame.seq);
 
-        if let Some(detector) = wave_detector.as_mut() {
-            if let Some(wave) = detector.update(&frame) {
-                let payload = VisionPayload {
-                    camera_id: config.camera_id.clone(),
-                    frame_id: frame_id.clone(),
-                    frame_sha256: frame_sha256.clone(),
-                    track_id: 0,
-                    event: wave.event.to_string(),
-                    label: wave.label.to_string(),
-                    bbox: wave.bbox,
-                    raw_score: wave.confidence,
-                    detector_model: GESTURE_MODEL_ID.to_string(),
-                };
-                process_vision(
-                    payload,
-                    frame.capture_ts,
-                    wave.confidence,
-                    &source_id,
-                    &key,
-                    config.min_confidence,
-                    &config.thresholds,
-                    &mut chain,
-                    hub.as_ref(),
-                    &mut action_runner,
-                    config.emit_stdout,
-                    &mut atoms,
-                    &mut skipped,
-                )?;
-            }
-        }
-
         let run_hands = (frames - 1) % hands_stride == 0;
         if run_hands {
             if let Some(detector) = hand_detector.as_mut() {
                 match detector.update(&frame) {
                     Ok(hand_gestures) => {
+                        if detector.last_frame_had_hand() {
+                            last_hand_seen_frame = Some(frames);
+                        }
                         for gesture in hand_gestures {
                             let payload = VisionPayload {
                                 camera_id: config.camera_id.clone(),
@@ -320,6 +295,45 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                     Err(error) => {
                         eprintln!("jfp-sensor: hand inference error: {error}");
                     }
+                }
+            }
+        }
+
+        let hand_active = last_hand_seen_frame
+            .is_some_and(|seen| frames.saturating_sub(seen) <= hand_wave_suppress_frames);
+
+        if let Some(detector) = wave_detector.as_mut() {
+            if let Some(wave) = detector.update(&frame) {
+                // Suppress motion-diff `wave` while MediaPipe hands is actively
+                // tracking a hand so horizontal swipes never collide with `wave`;
+                // `cover_lens` always stays active.
+                if !(wave.label == "wave" && hand_active) {
+                    let payload = VisionPayload {
+                        camera_id: config.camera_id.clone(),
+                        frame_id: frame_id.clone(),
+                        frame_sha256: frame_sha256.clone(),
+                        track_id: 0,
+                        event: wave.event.to_string(),
+                        label: wave.label.to_string(),
+                        bbox: wave.bbox,
+                        raw_score: wave.confidence,
+                        detector_model: GESTURE_MODEL_ID.to_string(),
+                    };
+                    process_vision(
+                        payload,
+                        frame.capture_ts,
+                        wave.confidence,
+                        &source_id,
+                        &key,
+                        config.min_confidence,
+                        &config.thresholds,
+                        &mut chain,
+                        hub.as_ref(),
+                        &mut action_runner,
+                        config.emit_stdout,
+                        &mut atoms,
+                        &mut skipped,
+                    )?;
                 }
             }
         }
