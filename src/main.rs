@@ -45,6 +45,8 @@ enum Command {
     Sense(SenseArgs),
     /// Run a read-only MCP (Model Context Protocol) server over stdio.
     Mcp(McpArgs),
+    /// Verify a proof-chain JSONL log (SHA-256 chain + Ed25519 signatures).
+    Verify(VerifyArgs),
     /// Original dummy atom demo (no camera).
     Demo,
 }
@@ -205,6 +207,25 @@ struct McpArgs {
     key_id: Option<String>,
 }
 
+#[derive(Args)]
+struct VerifyArgs {
+    /// Path to the JSONL proof log to verify.
+    #[arg(default_value = "jfp-sensor-proof.jsonl")]
+    log: PathBuf,
+    /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
+    #[arg(long = "key-id")]
+    key_id: Option<String>,
+    /// Expected initial seed hash (64 hex chars).
+    #[arg(
+        long = "seed-hash",
+        default_value = jfp_sensor_interface::verify::DEFAULT_SEED_HASH
+    )]
+    seed_hash: String,
+    /// Emit the verification summary as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
 /// Install SIGINT/SIGTERM handlers that request a clean pipeline stop.
 fn install_signal_handlers() {
     extern "C" fn handle_signal(_signum: i32) {
@@ -318,6 +339,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Mcp(args) => {
             jfp_sensor_interface::mcp::serve_with_key(args.socket, args.key_id)?;
+            Ok(())
+        }
+        Command::Verify(args) => {
+            let report = jfp_sensor_interface::verify::verify_proof_log(
+                &args.log,
+                &args.seed_hash,
+                args.key_id.as_deref(),
+            )?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "OK: {} verified entries (counters {}..={}, tip={}, keys={})",
+                    report.entries,
+                    report.first_counter,
+                    report.last_counter,
+                    report.tip_hash,
+                    report.key_ids.join(",")
+                );
+            }
             Ok(())
         }
     }

@@ -20,6 +20,7 @@ pub mod pipeline;
 pub mod setup;
 pub mod signing;
 pub mod tracker;
+pub mod verify;
 
 use chrono::{DateTime, Utc};
 use hashbrown::HashMap;
