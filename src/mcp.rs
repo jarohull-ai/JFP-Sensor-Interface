@@ -177,20 +177,56 @@ impl McpServer {
                 false,
             ));
         }
-        let socket = self.socket.to_string_lossy();
-        match client::query_with_key(
-            &socket,
-            0.0,
-            &Query::default(),
-            self.expected_key_id.as_deref(),
-        ) {
-            Ok(_) => Ok(tool_text(
-                format!(
-                    "jfp-sensor is running and answering verified queries on {}.",
-                    self.socket.display()
-                ),
-                false,
-            )),
+        match crate::daemon::query_status(&self.socket) {
+            Ok(status) => {
+                if let Some(expected) = self.expected_key_id.as_deref() {
+                    let expected_norm = expected.trim().to_ascii_lowercase();
+                    match status.key_id.as_deref() {
+                        Some(actual) if actual.eq_ignore_ascii_case(&expected_norm) => {
+                            return Ok(tool_text(
+                                format!(
+                                    "jfp-sensor is running and answering verified queries on {} (key_id {}).",
+                                    self.socket.display(),
+                                    actual
+                                ),
+                                false,
+                            ));
+                        }
+                        Some(actual) => {
+                            return Ok(tool_text(
+                                format!(
+                                    "jfp-sensor key_id mismatch on {}: expected {}, got {}",
+                                    self.socket.display(),
+                                    expected_norm,
+                                    actual
+                                ),
+                                true,
+                            ));
+                        }
+                        None => {
+                            return Ok(tool_text(
+                                format!(
+                                    "jfp-sensor on {} did not report a key_id (expected {})",
+                                    self.socket.display(),
+                                    expected_norm
+                                ),
+                                true,
+                            ));
+                        }
+                    }
+                }
+                let detail = match status.key_id {
+                    Some(key_id) => format!(" (key_id {key_id})"),
+                    None => String::new(),
+                };
+                Ok(tool_text(
+                    format!(
+                        "jfp-sensor is running and answering verified queries on {}{detail}.",
+                        self.socket.display()
+                    ),
+                    false,
+                ))
+            }
             Err(error) => Ok(tool_text(
                 format!(
                     "jfp-sensor socket {} exists but is not answering: {error}",
@@ -637,6 +673,38 @@ mod tests {
         assert!(
             text.contains("failed signature verification"),
             "text: {text}"
+        );
+
+        let status_ok = matching
+            .handle_message(request(
+                3,
+                "tools/call",
+                json!({ "name": TOOL_STATUS, "arguments": {} }),
+            ))
+            .expect("status response");
+        assert_eq!(status_ok["result"]["isError"], false);
+        let status_ok_text = status_ok["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            status_ok_text.contains(&key.public_key_hex()),
+            "text: {status_ok_text}"
+        );
+
+        let status_err = wrong
+            .handle_message(request(
+                4,
+                "tools/call",
+                json!({ "name": TOOL_STATUS, "arguments": {} }),
+            ))
+            .expect("status error response");
+        assert_eq!(status_err["result"]["isError"], true);
+        let status_err_text = status_err["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            status_err_text.contains("key_id mismatch"),
+            "text: {status_err_text}"
         );
     }
 }

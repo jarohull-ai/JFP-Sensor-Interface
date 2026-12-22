@@ -5,7 +5,7 @@
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jfp_sensor_interface::capture::detect_camera;
-use jfp_sensor_interface::daemon::{watch_atoms_with_key, Filter};
+use jfp_sensor_interface::daemon::{query_status, watch_atoms_with_key, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::setup;
 use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, JfpBox, ProofChain, SpatialPayload};
@@ -86,10 +86,14 @@ struct RunArgs {
     height: u32,
     #[arg(long = "min-confidence", default_value_t = 0.7)]
     min_confidence: f32,
-    #[arg(long, default_value = "jfp-sensor-proof.jsonl")]
-    proof_log: PathBuf,
-    #[arg(long, default_value = "sensor.key")]
-    key_file: PathBuf,
+    /// Proof-chain JSONL log path (default: jfp-sensor-proof.jsonl for `run`,
+    /// or `<data_dir>/jfp-sensor-proof.jsonl` for `start`).
+    #[arg(long)]
+    proof_log: Option<PathBuf>,
+    /// Ed25519 sensor key file (default: sensor.key for `run`,
+    /// or `<data_dir>/sensor.key` for `start`).
+    #[arg(long)]
+    key_file: Option<PathBuf>,
     #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
     socket: PathBuf,
     /// Play a video file at real-time speed.
@@ -121,8 +125,8 @@ impl Default for RunArgs {
             width: 640,
             height: 360,
             min_confidence: 0.7,
-            proof_log: PathBuf::from("jfp-sensor-proof.jsonl"),
-            key_file: PathBuf::from("sensor.key"),
+            proof_log: None,
+            key_file: None,
             socket: PathBuf::from(jfp_sensor_interface::client::DEFAULT_SOCKET),
             realtime: false,
             loop_file: false,
@@ -271,6 +275,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 (args.detector.clone(), args.model.clone())
             };
+            let proof_log = args
+                .proof_log
+                .unwrap_or_else(|| PathBuf::from("jfp-sensor-proof.jsonl"));
+            let key_file = args.key_file.unwrap_or_else(|| PathBuf::from("sensor.key"));
             let socket = args.socket.clone();
             let _ = write_state(std::process::id(), &socket);
             let result = run(RunConfig {
@@ -282,8 +290,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 width: args.width,
                 height: args.height,
                 min_confidence: args.min_confidence,
-                proof_log: args.proof_log,
-                key_file: args.key_file,
+                proof_log,
+                key_file,
                 socket: Some(socket),
                 realtime: args.realtime,
                 loop_file: args.loop_file,
@@ -499,8 +507,12 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
     command
         .arg("--min-confidence")
         .arg(args.min_confidence.to_string());
-    command.arg("--proof-log").arg(&args.proof_log);
-    command.arg("--key-file").arg(&args.key_file);
+    if let Some(proof_log) = &args.proof_log {
+        command.arg("--proof-log").arg(proof_log);
+    }
+    if let Some(key_file) = &args.key_file {
+        command.arg("--key-file").arg(key_file);
+    }
     command.arg("--socket").arg(&args.socket);
     if args.realtime {
         command.arg("--realtime");
@@ -517,7 +529,16 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
     }
 }
 
-fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
+fn resolve_start_paths(args: &mut RunArgs, data_dir: &Path) {
+    if args.proof_log.is_none() {
+        args.proof_log = Some(data_dir.join("jfp-sensor-proof.jsonl"));
+    }
+    if args.key_file.is_none() {
+        args.key_file = Some(data_dir.join("sensor.key"));
+    }
+}
+
+fn run_start(mut args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = state_path() {
         if let Some((pid, socket)) = read_state(&path) {
             if sensor_process_alive(pid) {
@@ -541,6 +562,7 @@ fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
             data_dir.display()
         )
     })?;
+    resolve_start_paths(&mut args, &data_dir);
     let log_path = data_dir.join("jfp-sensor.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -592,7 +614,18 @@ fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     println!("jfp-sensor started in background (pid {pid})");
     println!("  socket: {}", args.socket.display());
+    if let Some(proof_log) = &args.proof_log {
+        println!("  proof:  {}", proof_log.display());
+    }
+    if let Some(key_file) = &args.key_file {
+        println!("  key:    {}", key_file.display());
+    }
     if args.socket.exists() {
+        if let Ok(status) = query_status(&args.socket) {
+            if let Some(key_id) = status.key_id {
+                println!("  key_id: {key_id}");
+            }
+        }
         println!("  query:  jfp-sensor sense --seconds 5");
     } else {
         println!("  still starting — check log: {}", log_path.display());
@@ -675,6 +708,16 @@ fn run_status() -> Result<(), Box<dyn std::error::Error>> {
                 format!("socket not ready ({})", socket.display())
             };
             println!("jfp-sensor is running (pid {pid}, {socket_state})");
+            if socket.exists() {
+                if let Ok(status) = query_status(&socket) {
+                    if let Some(key_id) = status.key_id {
+                        println!("  key_id:    {key_id}");
+                    }
+                    if let Some(proof_log) = status.proof_log {
+                        println!("  proof_log: {proof_log}");
+                    }
+                }
+            }
         }
         Some((_, socket)) => println!(
             "jfp-sensor is not running (stale state for socket {})",
@@ -765,7 +808,8 @@ fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_sensor_cmdline;
+    use super::{is_sensor_cmdline, resolve_start_paths, RunArgs};
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn sensor_cmdline_matches_only_jfp_sensor_binary() {
@@ -774,5 +818,29 @@ mod tests {
         assert!(!is_sensor_cmdline(b"/usr/bin/python3\0script.py\0"));
         assert!(!is_sensor_cmdline(b"/usr/bin/jfp-sensor-other\0"));
         assert!(!is_sensor_cmdline(b""));
+    }
+
+    #[test]
+    fn start_defaults_key_and_proof_log_into_data_dir_unless_explicit() {
+        let data_dir = Path::new("/tmp/jfp-test-data");
+        let mut defaults = RunArgs::default();
+        resolve_start_paths(&mut defaults, data_dir);
+        assert_eq!(
+            defaults.proof_log,
+            Some(data_dir.join("jfp-sensor-proof.jsonl"))
+        );
+        assert_eq!(defaults.key_file, Some(data_dir.join("sensor.key")));
+
+        let mut explicit = RunArgs {
+            proof_log: Some(PathBuf::from("/custom/proof.jsonl")),
+            key_file: Some(PathBuf::from("/custom/sensor.key")),
+            ..RunArgs::default()
+        };
+        resolve_start_paths(&mut explicit, data_dir);
+        assert_eq!(
+            explicit.proof_log,
+            Some(PathBuf::from("/custom/proof.jsonl"))
+        );
+        assert_eq!(explicit.key_file, Some(PathBuf::from("/custom/sensor.key")));
     }
 }

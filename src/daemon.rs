@@ -61,6 +61,15 @@ struct HubState {
     capacity: usize,
     next_subscription: u64,
     subscriptions: Vec<Subscription>,
+    key_id: Option<String>,
+    proof_log: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SensorStatus {
+    pub key_id: Option<String>,
+    pub proof_log: Option<String>,
+    pub buffered_atoms: usize,
 }
 
 pub struct AgentHub {
@@ -70,6 +79,14 @@ pub struct AgentHub {
 
 impl AgentHub {
     pub fn start(socket_path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::start_with_info(socket_path, None, None)
+    }
+
+    pub fn start_with_info(
+        socket_path: impl AsRef<Path>,
+        key_id: Option<String>,
+        proof_log: Option<PathBuf>,
+    ) -> Result<Self, String> {
         let socket_path = socket_path.as_ref().to_path_buf();
         if socket_path.exists() {
             std::fs::remove_file(&socket_path).map_err(|error| {
@@ -96,6 +113,8 @@ impl AgentHub {
             capacity: 500,
             next_subscription: 1,
             subscriptions: Vec::new(),
+            key_id,
+            proof_log: proof_log.map(|path| path.display().to_string()),
         }));
         let listener_state = Arc::clone(&state);
         let active_connections = Arc::new(AtomicUsize::new(0));
@@ -190,6 +209,30 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
         serde_json::from_str(line.trim()).map_err(|error| format!("bad request JSON: {error}"))?;
 
     match request.op.as_str() {
+        "status" => {
+            let (key_id, proof_log, buffered_atoms) = {
+                let state = state.lock().map_err(|_| "hub state poisoned".to_string())?;
+                let key_id = state.key_id.clone().or_else(|| {
+                    state
+                        .atoms
+                        .back()
+                        .filter(|atom| !atom.auth.key_id.is_empty())
+                        .map(|atom| atom.auth.key_id.clone())
+                });
+                (key_id, state.proof_log.clone(), state.atoms.len())
+            };
+            let response = serde_json::json!({
+                "ok": true,
+                "key_id": key_id,
+                "proof_log": proof_log,
+                "buffered_atoms": buffered_atoms,
+            })
+            .to_string();
+            writeln!(writer, "{response}").map_err(|error| format!("cannot reply: {error}"))?;
+            writer
+                .flush()
+                .map_err(|error| format!("cannot flush: {error}"))?;
+        }
         "latest" => {
             let seconds = request.seconds.unwrap_or(10.0).max(0.0);
             let cutoff = chrono::Utc::now() - Duration::milliseconds((seconds * 1000.0) as i64);
@@ -288,6 +331,56 @@ fn request_json(op: &str, seconds: Option<f64>, filter: &Filter) -> String {
         request.insert("min_confidence".to_string(), serde_json::json!(minimum));
     }
     serde_json::Value::Object(request).to_string()
+}
+
+pub fn query_status(socket: &Path) -> Result<SensorStatus, String> {
+    let mut stream = UnixStream::connect(socket).map_err(|error| {
+        format!(
+            "cannot connect to sensor socket {}: {error} (is `jfp-sensor run` running?)",
+            socket.display()
+        )
+    })?;
+    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
+    writeln!(stream, "{{\"op\":\"status\"}}")
+        .map_err(|error| format!("cannot send status request: {error}"))?;
+    stream
+        .flush()
+        .map_err(|error| format!("cannot flush status request: {error}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response = String::new();
+    reader
+        .read_line(&mut response)
+        .map_err(|error| format!("cannot read status response: {error}"))?;
+    let value: serde_json::Value = serde_json::from_str(response.trim())
+        .map_err(|error| format!("bad status response JSON: {error}"))?;
+    if value.get("ok") != Some(&serde_json::Value::Bool(true)) {
+        return Err(value
+            .get("error")
+            .and_then(|error| error.as_str())
+            .unwrap_or("sensor returned an error")
+            .to_string());
+    }
+    let key_id = value
+        .get("key_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let proof_log = value
+        .get("proof_log")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let buffered_atoms = value
+        .get("buffered_atoms")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    Ok(SensorStatus {
+        key_id,
+        proof_log,
+        buffered_atoms,
+    })
 }
 
 pub fn query_latest(
@@ -495,5 +588,31 @@ mod tests {
             response.contains("request too large"),
             "unexpected response: {response}"
         );
+    }
+
+    #[test]
+    fn status_op_reports_active_key_id_and_proof_log() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sensor.sock");
+        let proof = dir.path().join("proof.jsonl");
+        let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
+        let hub =
+            AgentHub::start_with_info(&socket, Some(key.public_key_hex()), Some(proof.clone()))
+                .expect("hub");
+
+        let status = query_status(&socket).expect("status");
+        assert_eq!(
+            status.key_id.as_deref(),
+            Some(key.public_key_hex().as_str())
+        );
+        assert_eq!(
+            status.proof_log.as_deref(),
+            Some(proof.to_string_lossy().as_ref())
+        );
+        assert_eq!(status.buffered_atoms, 0);
+
+        hub.publish(&sample_atom(Some(&key)));
+        let status = query_status(&socket).expect("status after publish");
+        assert_eq!(status.buffered_atoms, 1);
     }
 }

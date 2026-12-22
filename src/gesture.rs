@@ -164,7 +164,7 @@ impl WaveDetector {
         );
         let span_x = max_cx - min_cx;
         let span_y = max_cy - min_cy;
-        if span_x < MIN_WAVE_SPAN || span_y > 0.6 {
+        if span_x < MIN_WAVE_SPAN || span_y > 0.6 || span_x <= span_y * 1.2 {
             return None;
         }
 
@@ -408,5 +408,23 @@ mod tests {
             "large hand-sized wave should score high (got {:.3})",
             large.confidence
         );
+    }
+
+    #[test]
+    fn vertical_stand_sit_motion_is_not_a_wave() {
+        // Large vertical movement (standing up / sitting down) with smaller
+        // horizontal wobble must be rejected by the horizontal-dominance guard.
+        let mut detector = WaveDetector::new(8.0);
+        for index in 0..33u32 {
+            let t = index as f32 / 8.0;
+            let cx = 0.5 + 0.08 * (2.0 * std::f32::consts::PI * 2.0 * t).sin();
+            let cy = 0.5 + 0.20 * (2.0 * std::f32::consts::PI * 1.5 * t).sin();
+            assert!(
+                detector
+                    .update(&frame_with_sized_block(index as u64 + 1, cx, cy, 32, 32))
+                    .is_none(),
+                "vertical-dominant motion should not be classified as a wave"
+            );
+        }
     }
 }

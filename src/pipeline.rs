@@ -158,7 +158,11 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     let mut tracker = Tracker::new();
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
     let hub = match &config.socket {
-        Some(path) => Some(AgentHub::start(path)?),
+        Some(path) => Some(AgentHub::start_with_info(
+            path,
+            Some(key.public_key_hex()),
+            Some(config.proof_log.clone()),
+        )?),
         None => None,
     };
     if !config.quiet {
@@ -226,8 +230,14 @@ pub fn run(config: RunConfig) -> Result<(), String> {
 
         let run_detection = !config.gestures || (frames - 1) % detection_stride == 0;
         if run_detection {
-            let detections = detector.detect(&frame)?;
-            let tracked = tracker.update(detections);
+            let raw_detections = detector.detect(&frame)?;
+            let raw_count = raw_detections.len();
+            let detections: Vec<_> = raw_detections
+                .into_iter()
+                .filter(|det| det.score.is_finite() && det.score >= config.min_confidence)
+                .collect();
+            skipped += (raw_count - detections.len()) as u64;
+            let tracked = tracker.update_at(detections, frame.capture_ts);
             for tracked_detection in tracked {
                 let payload = VisionPayload {
                     camera_id: config.camera_id.clone(),

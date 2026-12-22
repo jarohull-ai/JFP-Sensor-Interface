@@ -361,6 +361,7 @@ impl ProofChain {
     }
 
     pub fn append_atom(&mut self, atom: &Atom) -> Result<serde_json::Value, String> {
+        ensure_private_proof_log(&self.path)?;
         let count = self
             .source_counters
             .entry(atom.metadata.source_id.clone())
@@ -380,6 +381,50 @@ impl ProofChain {
             .map_err(|error| format!("cannot sync proof log: {error}"))?;
         Ok(entry)
     }
+}
+
+fn ensure_private_proof_log(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "cannot create proof log directory {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        match std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(file) => {
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|error| {
+                        format!(
+                            "cannot set 0600 permissions on proof log {}: {error}",
+                            path.display()
+                        )
+                    })?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot create proof log {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -603,5 +648,20 @@ mod tests {
             err.contains("corrupted last entry"),
             "unexpected error: {err}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_proof_log_has_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("jfp-sensor-proof.jsonl");
+        let mut chain = ProofChain::open(&path, "0".repeat(64)).unwrap();
+        let atom = JfpBox::default().accept(camera_atom(0.9)).unwrap();
+        chain.append_atom(&atom).unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected proof log mode 0600, got {:o}", mode);
     }
 }
