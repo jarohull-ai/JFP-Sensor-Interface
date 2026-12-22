@@ -11,6 +11,7 @@ use crate::config::ActionRule;
 use crate::daemon::{AgentHub, HubInfo};
 use crate::detector::{MotionDetector, ObjectDetector, YoloDetector};
 use crate::gesture::WaveDetector;
+use crate::hands::{HandGestureDetector, HANDS_MODEL_ID};
 use crate::signing::SensorKey;
 use crate::tracker::Tracker;
 use crate::{
@@ -61,6 +62,8 @@ pub struct RunConfig {
     pub quiet: bool,
     pub emit_stdout: bool,
     pub gestures: bool,
+    pub hands: bool,
+    pub hand_models: Option<(PathBuf, PathBuf)>,
     pub actions_enabled: bool,
     pub actions: Vec<ActionRule>,
 }
@@ -156,7 +159,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     };
     let model_id = detector.model_id();
 
-    let capture_fps = if config.gestures {
+    let capture_fps = if config.gestures || config.hands {
         config.fps.max(GESTURE_CAPTURE_FPS)
     } else {
         config.fps
@@ -174,6 +177,27 @@ pub fn run(config: RunConfig) -> Result<(), String> {
     let mut chain = ProofChain::open(&config.proof_log, "0".repeat(64))?;
     let mut tracker = Tracker::with_update_interval_secs(config.heartbeat_seconds.max(1));
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
+    let mut hand_detector = if config.hands {
+        match &config.hand_models {
+            Some((palm, handpose)) => match HandGestureDetector::new(palm, handpose, capture_fps) {
+                Ok(det) => Some(det),
+                Err(error) => {
+                    eprintln!(
+                        "jfp-sensor: hand gesture detector unavailable ({error}); continuing without hands"
+                    );
+                    None
+                }
+            },
+            None => {
+                eprintln!(
+                    "jfp-sensor: hand gesture models unavailable; continuing without hand gestures"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut action_runner = ActionRunner::new(config.actions_enabled, config.actions.clone());
     let hub = match &config.socket {
         Some(path) => Some(AgentHub::start_with_metadata(
@@ -185,17 +209,19 @@ pub fn run(config: RunConfig) -> Result<(), String> {
                 camera_id: Some(config.camera_id.clone()),
                 actions_enabled: action_runner.is_enabled(),
                 actions_count: action_runner.active_rule_count(),
+                hands_enabled: hand_detector.is_some(),
             },
         )?),
         None => None,
     };
     if !config.quiet {
         eprintln!(
-            "jfp-sensor: camera ready (camera={} source={} detector={} gestures={})",
+            "jfp-sensor: camera ready (camera={} source={} detector={} gestures={} hands={})",
             config.camera_id,
             redact_source(&config.source),
             model_id,
-            if config.gestures { "wave" } else { "off" }
+            if config.gestures { "wave" } else { "off" },
+            if hand_detector.is_some() { "on" } else { "off" }
         );
         if let Some(socket) = &config.socket {
             eprintln!("jfp-sensor: agent socket ready: {}", socket.display());
@@ -252,7 +278,46 @@ pub fn run(config: RunConfig) -> Result<(), String> {
             }
         }
 
-        let run_detection = !config.gestures || (frames - 1) % detection_stride == 0;
+        if let Some(detector) = hand_detector.as_mut() {
+            match detector.update(&frame) {
+                Ok(hand_gestures) => {
+                    for gesture in hand_gestures {
+                        let payload = VisionPayload {
+                            camera_id: config.camera_id.clone(),
+                            frame_id: frame_id.clone(),
+                            frame_sha256: frame_sha256.clone(),
+                            track_id: 0,
+                            event: gesture.event.to_string(),
+                            label: gesture.label.to_string(),
+                            bbox: gesture.bbox,
+                            raw_score: gesture.confidence,
+                            detector_model: HANDS_MODEL_ID.to_string(),
+                        };
+                        process_vision(
+                            payload,
+                            frame.capture_ts,
+                            gesture.confidence,
+                            &source_id,
+                            &key,
+                            config.min_confidence,
+                            &config.thresholds,
+                            &mut chain,
+                            hub.as_ref(),
+                            &mut action_runner,
+                            config.emit_stdout,
+                            &mut atoms,
+                            &mut skipped,
+                        )?;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("jfp-sensor: hand inference error: {error}");
+                }
+            }
+        }
+
+        let run_detection =
+            !(config.gestures || config.hands) || (frames - 1) % detection_stride == 0;
         if run_detection {
             let raw_detections = detector.detect(&frame)?;
             let raw_count = raw_detections.len();

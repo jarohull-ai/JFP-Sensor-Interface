@@ -47,6 +47,8 @@ fn camera_pipeline_emits_signed_atoms_and_resumes_proof_chain() {
         quiet: true,
         emit_stdout: false,
         gestures: false,
+        hands: false,
+        hand_models: None,
         actions_enabled: false,
         actions: Vec::new(),
     };
@@ -153,6 +155,8 @@ fn wave_gesture_emits_signed_atom() {
         quiet: true,
         emit_stdout: false,
         gestures: true,
+        hands: false,
+        hand_models: None,
         actions_enabled: false,
         actions: Vec::new(),
     })

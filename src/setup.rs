@@ -21,6 +21,18 @@ pub const DEFAULT_MODEL_URL: &str =
 pub const DEFAULT_MODEL_SHA256: &str =
     "fa2c856b0effedce4f49fffd121f438247a64c8f633bf0e6d5e5960e869ccc5a";
 
+pub const PALM_MODEL_FILE: &str = "palm_detection_mediapipe_2023feb.onnx";
+pub const PALM_MODEL_URL: &str =
+    "https://github.com/opencv/opencv_zoo/raw/main/models/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx";
+pub const PALM_MODEL_SHA256: &str =
+    "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c";
+
+pub const HANDPOSE_MODEL_FILE: &str = "handpose_estimation_mediapipe_2023feb.onnx";
+pub const HANDPOSE_MODEL_URL: &str =
+    "https://github.com/opencv/opencv_zoo/raw/main/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx";
+pub const HANDPOSE_MODEL_SHA256: &str =
+    "db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c";
+
 /// Where the sensor keeps user data (models, default working dir for the
 /// service). Uses `JFP_SENSOR_DATA_DIR`, then `$XDG_DATA_HOME/jfp-sensor`,
 /// then `$HOME/.local/share/jfp-sensor`.
@@ -106,8 +118,12 @@ fn download_with_tool(tool: &str, url: &str, destination: &Path) -> Result<(), S
     }
 }
 
-/// Download the default model atomically (temporary file + checksum + rename).
-pub fn download_default_model(destination: &Path) -> Result<(), String> {
+/// Download a verified model atomically (temporary file + SHA-256 check + rename).
+pub fn download_verified_model(
+    url: &str,
+    expected_sha256: &str,
+    destination: &Path,
+) -> Result<(), String> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -118,9 +134,9 @@ pub fn download_default_model(destination: &Path) -> Result<(), String> {
     }
     let temporary = destination.with_extension(format!("part.{}", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
-    let result = match download_with_tool("curl", DEFAULT_MODEL_URL, &temporary) {
+    let result = match download_with_tool("curl", url, &temporary) {
         Ok(()) => Ok(()),
-        Err(curl_error) => match download_with_tool("wget", DEFAULT_MODEL_URL, &temporary) {
+        Err(curl_error) => match download_with_tool("wget", url, &temporary) {
             Ok(()) => Ok(()),
             Err(wget_error) => Err(format!(
                 "neither curl ({curl_error}) nor wget ({wget_error}) could download the model"
@@ -131,7 +147,7 @@ pub fn download_default_model(destination: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    if let Err(error) = verify_sha256(&temporary, DEFAULT_MODEL_SHA256) {
+    if let Err(error) = verify_sha256(&temporary, expected_sha256) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
@@ -143,6 +159,92 @@ pub fn download_default_model(destination: &Path) -> Result<(), String> {
         )
     })?;
     Ok(())
+}
+
+/// Download the default YOLO model atomically (temporary file + checksum + rename).
+pub fn download_default_model(destination: &Path) -> Result<(), String> {
+    download_verified_model(DEFAULT_MODEL_URL, DEFAULT_MODEL_SHA256, destination)
+}
+
+fn resolve_named_model(
+    filename: &str,
+    url: &str,
+    expected_sha256: &str,
+    size_hint: &str,
+    allow_download: bool,
+) -> Result<Option<PathBuf>, String> {
+    let local = PathBuf::from("models").join(filename);
+    if local.is_file() {
+        verify_sha256(&local, expected_sha256)?;
+        return Ok(Some(local));
+    }
+
+    let cached = data_dir().map(|dir| dir.join("models").join(filename));
+    if let Ok(cached) = &cached {
+        if cached.is_file() {
+            match verify_sha256(cached, expected_sha256) {
+                Ok(()) => return Ok(Some(cached.clone())),
+                Err(error) => {
+                    if !allow_download {
+                        return Err(error);
+                    }
+                    eprintln!(
+                        "jfp-sensor: cached model {} failed verification ({error}); downloading a clean copy",
+                        cached.display()
+                    );
+                }
+            }
+        }
+        if allow_download {
+            eprintln!(
+                "jfp-sensor: hand model {filename} not found; downloading it once ({size_hint}) to {}",
+                cached.display()
+            );
+            match download_verified_model(url, expected_sha256, cached) {
+                Ok(()) => return Ok(Some(cached.clone())),
+                Err(error) => {
+                    eprintln!(
+                        "jfp-sensor: could not download {filename} ({error}); continuing without hand gestures"
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+    } else if allow_download {
+        eprintln!(
+            "jfp-sensor: no data directory available; continuing without hand model {filename}"
+        );
+        return Ok(None);
+    }
+
+    Ok(None)
+}
+
+/// Resolve the MediaPipe palm detection and hand-pose ONNX models.
+/// Returns `Ok(None)` cleanly if either model is unavailable (e.g. `--no-download`
+/// or offline) so the pipeline falls back without crashing.
+pub fn resolve_hand_models(allow_download: bool) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let Some(palm) = resolve_named_model(
+        PALM_MODEL_FILE,
+        PALM_MODEL_URL,
+        PALM_MODEL_SHA256,
+        "3.8 MB",
+        allow_download,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(handpose) = resolve_named_model(
+        HANDPOSE_MODEL_FILE,
+        HANDPOSE_MODEL_URL,
+        HANDPOSE_MODEL_SHA256,
+        "4.0 MB",
+        allow_download,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((palm, handpose)))
 }
 
 /// Resolve the model for a default `yolo` run.

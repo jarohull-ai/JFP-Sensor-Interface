@@ -117,6 +117,19 @@ pub struct YoloDetector {
     iou_threshold: f32,
 }
 
+pub(crate) fn ort_environment() -> Result<&'static ort::environment::Environment, String> {
+    static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
+    ENVIRONMENT
+        .get_or_init(|| {
+            ort::init()
+                .with_name("jfp-sensor-interface")
+                .build()
+                .map_err(|error| format!("cannot init ONNX Runtime: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 impl YoloDetector {
     pub fn new(model_path: impl AsRef<Path>, confidence_threshold: f32) -> Result<Self, String> {
         let model_path = model_path.as_ref();
@@ -127,17 +140,7 @@ impl YoloDetector {
             )
         })?;
         let model_sha256 = hex::encode(Sha256::digest(&weights));
-        static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> =
-            OnceLock::new();
-        let environment = ENVIRONMENT
-            .get_or_init(|| {
-                ort::init()
-                    .with_name("jfp-sensor-interface")
-                    .build()
-                    .map_err(|error| format!("cannot init ONNX Runtime: {error}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
+        let environment = ort_environment()?;
         let session = ort::session::Session::builder(environment)
             .map_err(|error| format!("cannot create ONNX session builder: {error}"))?
             .commit_from_file(model_path)

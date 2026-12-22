@@ -67,6 +67,7 @@ struct HubState {
     camera_id: Option<String>,
     actions_enabled: bool,
     actions_count: usize,
+    hands_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -77,6 +78,7 @@ pub struct HubInfo {
     pub camera_id: Option<String>,
     pub actions_enabled: bool,
     pub actions_count: usize,
+    pub hands_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -88,6 +90,7 @@ pub struct SensorStatus {
     pub camera_id: Option<String>,
     pub actions_enabled: bool,
     pub actions_count: usize,
+    pub hands_enabled: bool,
 }
 
 pub struct AgentHub {
@@ -114,6 +117,7 @@ impl AgentHub {
                 camera_id: None,
                 actions_enabled: false,
                 actions_count: 0,
+                hands_enabled: false,
             },
         )
     }
@@ -154,6 +158,7 @@ impl AgentHub {
             camera_id: info.camera_id,
             actions_enabled: info.actions_enabled,
             actions_count: info.actions_count,
+            hands_enabled: info.hands_enabled,
         }));
         let listener_state = Arc::clone(&state);
         let active_connections = Arc::new(AtomicUsize::new(0));
@@ -266,6 +271,7 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
                     camera_id: state.camera_id.clone(),
                     actions_enabled: state.actions_enabled,
                     actions_count: state.actions_count,
+                    hands_enabled: state.hands_enabled,
                 }
             };
             let response = serde_json::json!({
@@ -277,6 +283,7 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
                 "camera_id": status.camera_id,
                 "actions_enabled": status.actions_enabled,
                 "actions_count": status.actions_count,
+                "hands_enabled": status.hands_enabled,
             })
             .to_string();
             writeln!(writer, "{response}").map_err(|error| format!("cannot reply: {error}"))?;
@@ -445,6 +452,10 @@ pub fn query_status(socket: &Path) -> Result<SensorStatus, String> {
         .get("actions_count")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
+    let hands_enabled = value
+        .get("hands_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     Ok(SensorStatus {
         key_id,
         proof_log,
@@ -453,6 +464,7 @@ pub fn query_status(socket: &Path) -> Result<SensorStatus, String> {
         camera_id,
         actions_enabled,
         actions_count,
+        hands_enabled,
     })
 }
 
@@ -678,6 +690,7 @@ mod tests {
                 camera_id: Some("cam-01".to_string()),
                 actions_enabled: true,
                 actions_count: 2,
+                hands_enabled: true,
             },
         )
         .expect("hub");
@@ -695,6 +708,7 @@ mod tests {
         assert_eq!(status.camera_id.as_deref(), Some("cam-01"));
         assert!(status.actions_enabled);
         assert_eq!(status.actions_count, 2);
+        assert!(status.hands_enabled);
         assert_eq!(status.buffered_atoms, 0);
 
         hub.publish(&sample_atom(Some(&key)));

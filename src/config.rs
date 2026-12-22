@@ -43,6 +43,7 @@ pub struct SensorConfig {
     pub height: Option<u32>,
     pub min_confidence: Option<f32>,
     pub gestures: Option<bool>,
+    pub hands: Option<bool>,
     pub heartbeat_seconds: Option<u64>,
     pub actions_enabled: Option<bool>,
     pub proof_log: Option<PathBuf>,
@@ -315,6 +316,7 @@ width = 640
 height = 360
 min_confidence = 0.7
 gestures = true                   # enable hand-wave and cover_lens detector
+hands = false                     # enable MediaPipe 21-landmark ONNX hand gesture detector
 heartbeat_seconds = 10            # stationary track_update interval in seconds
 actions_enabled = false           # opt-in: set true to run [[actions]] rules
 # proof_log = "~/.local/share/jfp-sensor/jfp-sensor-proof.jsonl"
@@ -349,6 +351,7 @@ width = 640
 height = 360
 min_confidence = 0.65
 gestures = true
+hands = true
 heartbeat_seconds = 5
 actions_enabled = true
 
@@ -397,6 +400,7 @@ width = 640
 height = 360
 min_confidence = 0.8
 gestures = false
+hands = false
 heartbeat_seconds = 30
 actions_enabled = false
 
@@ -539,12 +543,14 @@ exec = ["/bin/sh", "-c", "echo hi"]
 
         let desk = toml::from_str::<Config>(&render_template(Profile::DeskDemo)).expect("desk");
         assert_eq!(desk.sensor.actions_enabled, Some(true));
+        assert_eq!(desk.sensor.hands, Some(true));
         assert_eq!(desk.actions.len(), 1);
         assert_eq!(desk.actions[0].label, "wave");
 
         let observe =
             toml::from_str::<Config>(&render_template(Profile::Observe)).expect("observe");
         assert_eq!(observe.sensor.actions_enabled, Some(false));
+        assert_eq!(observe.sensor.hands, Some(false));
         assert!(observe.actions.is_empty());
     }
 }

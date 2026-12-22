@@ -165,6 +165,12 @@ struct RunArgs {
     /// Disable the built-in wave/attention gesture heuristic.
     #[arg(long)]
     no_gestures: bool,
+    /// Enable the MediaPipe 21-landmark ONNX hand gesture detector.
+    #[arg(long, conflicts_with = "no_hands")]
+    hands: bool,
+    /// Disable the ONNX hand gesture detector even if enabled in config.toml.
+    #[arg(long = "no-hands")]
+    no_hands: bool,
     /// Disable all [[actions]] rules even if enabled in config.toml.
     #[arg(long = "no-actions")]
     no_actions: bool,
@@ -313,6 +319,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 (resolved.detector, resolved.model)
             };
+            let hand_models = if resolved.hands {
+                match setup::resolve_hand_models(!args.no_download) {
+                    Ok(models) => models,
+                    Err(error) => {
+                        eprintln!(
+                            "jfp-sensor: hand models unavailable ({error}); continuing without hands"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let socket = resolved.socket;
             let _ = write_state(std::process::id(), &socket);
             let result = run(RunConfig {
@@ -335,6 +354,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 quiet: args.quiet,
                 emit_stdout: !args.quiet,
                 gestures: resolved.gestures,
+                hands: resolved.hands,
+                hand_models,
                 actions_enabled: resolved.actions_enabled,
                 actions: cfg.actions,
             });
@@ -543,6 +564,7 @@ struct ResolvedRunSettings {
     min_confidence: f32,
     heartbeat_seconds: u64,
     gestures: bool,
+    hands: bool,
     actions_enabled: bool,
     proof_log: PathBuf,
     key_file: PathBuf,
@@ -583,6 +605,13 @@ fn resolve_run_settings(
     } else {
         cfg.sensor.gestures.unwrap_or(true)
     };
+    let hands = if args.hands {
+        true
+    } else if args.no_hands {
+        false
+    } else {
+        cfg.sensor.hands.unwrap_or(false)
+    };
     let actions_enabled = if args.no_actions {
         false
     } else {
@@ -613,6 +642,7 @@ fn resolve_run_settings(
             .or(cfg.sensor.heartbeat_seconds)
             .unwrap_or(10),
         gestures,
+        hands,
         actions_enabled,
         proof_log: args
             .proof_log
@@ -671,6 +701,11 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs, resolved: &Reso
     }
     if !resolved.gestures {
         command.arg("--no-gestures");
+    }
+    if resolved.hands {
+        command.arg("--hands");
+    } else {
+        command.arg("--no-hands");
     }
     if !resolved.actions_enabled {
         command.arg("--no-actions");
@@ -852,6 +887,7 @@ struct StatusJson {
     camera_id: Option<String>,
     actions_enabled: Option<bool>,
     actions_count: Option<usize>,
+    hands_enabled: Option<bool>,
 }
 
 fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -880,6 +916,7 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     camera_id: live.as_ref().and_then(|s| s.camera_id.clone()),
                     actions_enabled: live.as_ref().map(|s| s.actions_enabled),
                     actions_count: live.as_ref().map(|s| s.actions_count),
+                    hands_enabled: live.as_ref().map(|s| s.hands_enabled),
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -903,6 +940,10 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(camera_id) = status.camera_id {
                     println!("  camera_id: {camera_id}");
                 }
+                println!(
+                    "  hands:     {}",
+                    if status.hands_enabled { "on" } else { "off" }
+                );
                 if status.actions_enabled {
                     println!("  actions:   enabled ({} rule(s))", status.actions_count);
                 } else {
@@ -923,6 +964,7 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     camera_id: None,
                     actions_enabled: None,
                     actions_count: None,
+                    hands_enabled: None,
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -945,6 +987,7 @@ fn run_status(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
                     camera_id: None,
                     actions_enabled: None,
                     actions_count: None,
+                    hands_enabled: None,
                 };
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 return Ok(());
@@ -1079,6 +1122,7 @@ mod tests {
                 fps: Some(4.0),
                 min_confidence: Some(0.8),
                 gestures: Some(false),
+                hands: Some(true),
                 heartbeat_seconds: Some(30),
                 actions_enabled: Some(true),
                 socket: Some(PathBuf::from("/tmp/from-config.sock")),
@@ -1094,6 +1138,7 @@ mod tests {
         assert_eq!(from_cfg.fps, 4.0);
         assert_eq!(from_cfg.min_confidence, 0.8);
         assert!(!from_cfg.gestures);
+        assert!(from_cfg.hands);
         assert_eq!(from_cfg.heartbeat_seconds, 30);
         assert!(from_cfg.actions_enabled);
         assert_eq!(from_cfg.socket, PathBuf::from("/tmp/from-config.sock"));
@@ -1104,6 +1149,7 @@ mod tests {
                 camera_id: Some("cli-cam".to_string()),
                 fps: Some(1.0),
                 heartbeat_seconds: Some(5),
+                no_hands: true,
                 no_actions: true,
                 socket: Some(PathBuf::from("/tmp/from-cli.sock")),
                 ..RunArgs::default()
@@ -1115,6 +1161,7 @@ mod tests {
         assert_eq!(cli_override.camera_id, "cli-cam");
         assert_eq!(cli_override.fps, 1.0);
         assert_eq!(cli_override.heartbeat_seconds, 5);
+        assert!(!cli_override.hands);
         assert!(!cli_override.actions_enabled);
         assert_eq!(cli_override.socket, PathBuf::from("/tmp/from-cli.sock"));
     }

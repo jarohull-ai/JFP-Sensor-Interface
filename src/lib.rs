@@ -17,6 +17,7 @@ pub mod config;
 pub mod daemon;
 pub mod detector;
 pub mod gesture;
+pub mod hands;
 pub mod mcp;
 pub mod pipeline;
 pub mod setup;
