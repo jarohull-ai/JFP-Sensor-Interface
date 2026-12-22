@@ -5,15 +5,21 @@
 //! Local Unix-socket hub for agents: `latest` (recent atoms) and `watch`
 //! (streaming new atoms). The socket is created with mode 0600 on Unix.
 
-use crate::{signing::verify_atom_signature, Atom, AtomPayload};
+use crate::{signing::verify_atom_signature_with_key, Atom, AtomPayload};
 use chrono::Duration;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
+
+const MAX_CONNECTIONS: usize = 64;
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const WATCH_CHANNEL_CAPACITY: usize = 256;
+const CLIENT_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Filter {
@@ -37,7 +43,17 @@ struct Request {
 struct Subscription {
     id: u64,
     filter: Filter,
-    tx: Sender<String>,
+    tx: SyncSender<String>,
+}
+
+struct ConnectionGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct HubState {
@@ -82,12 +98,27 @@ impl AgentHub {
             subscriptions: Vec::new(),
         }));
         let listener_state = Arc::clone(&state);
+        let active_connections = Arc::new(AtomicUsize::new(0));
         std::thread::spawn(move || {
             for connection in listener.incoming() {
                 match connection {
-                    Ok(stream) => {
+                    Ok(mut stream) => {
+                        let current = active_connections.fetch_add(1, Ordering::AcqRel);
+                        if current >= MAX_CONNECTIONS {
+                            active_connections.fetch_sub(1, Ordering::AcqRel);
+                            let _ = writeln!(
+                                stream,
+                                "{{\"ok\":false,\"error\":\"too many concurrent connections\"}}"
+                            );
+                            let _ = stream.flush();
+                            continue;
+                        }
+                        let guard = ConnectionGuard {
+                            active: Arc::clone(&active_connections),
+                        };
                         let connection_state = Arc::clone(&listener_state);
                         std::thread::spawn(move || {
+                            let _guard = guard;
                             if let Err(error) = handle_connection(stream, connection_state) {
                                 eprintln!("jfp-sensor socket: {error}");
                             }
@@ -121,7 +152,7 @@ impl AgentHub {
                 continue;
             };
             let line = format!("{{\"event\":\"atom\",\"atom\":{atom_json}}}");
-            if subscription.tx.send(line).is_ok() {
+            if subscription.tx.try_send(line).is_ok() {
                 kept.push(subscription);
             }
         }
@@ -136,14 +167,22 @@ impl Drop for AgentHub {
 }
 
 fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<(), String> {
+    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
     let mut writer = stream
         .try_clone()
         .map_err(|error| format!("cannot clone socket: {error}"))?;
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take((MAX_REQUEST_BYTES + 1) as u64));
     let mut line = String::new();
-    reader
+    let bytes_read = reader
         .read_line(&mut line)
         .map_err(|error| format!("cannot read request: {error}"))?;
+    if bytes_read > MAX_REQUEST_BYTES {
+        let response = serde_json::json!({ "ok": false, "error": "request too large" }).to_string();
+        let _ = writeln!(writer, "{response}");
+        let _ = writer.flush();
+        return Err("request exceeded size limit".to_string());
+    }
     if line.trim().is_empty() {
         return Ok(());
     }
@@ -170,7 +209,7 @@ fn handle_connection(stream: UnixStream, state: Arc<Mutex<HubState>>) -> Result<
                 .map_err(|error| format!("cannot flush: {error}"))?;
         }
         "watch" => {
-            let (tx, rx) = channel::<String>();
+            let (tx, rx) = sync_channel::<String>(WATCH_CHANNEL_CAPACITY);
             let subscription_id = {
                 let mut state = state.lock().map_err(|_| "hub state poisoned".to_string())?;
                 let id = state.next_subscription;
@@ -256,6 +295,15 @@ pub fn query_latest(
     seconds: Option<f64>,
     filter: &Filter,
 ) -> Result<Vec<Atom>, String> {
+    query_latest_with_key(socket, seconds, filter, None)
+}
+
+pub fn query_latest_with_key(
+    socket: &Path,
+    seconds: Option<f64>,
+    filter: &Filter,
+    expected_key_id: Option<&str>,
+) -> Result<Vec<Atom>, String> {
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         format!(
             "cannot connect to sensor socket {}: {error} (is `jfp-sensor run` running?)",
@@ -289,10 +337,38 @@ pub fn query_latest(
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
     )
     .map_err(|error| format!("bad atoms JSON: {error}"))?;
-    Ok(atoms)
+    let mut verified = Vec::with_capacity(atoms.len());
+    let mut rejected = 0usize;
+    for atom in atoms {
+        match verify_atom_signature_with_key(&atom, expected_key_id) {
+            Ok(()) => verified.push(atom),
+            Err(error) => {
+                rejected += 1;
+                eprintln!("jfp-sensor: rejected atom {}: {error}", atom.atom_id);
+            }
+        }
+    }
+    if rejected > 0 {
+        return Err(format!(
+            "{rejected} atom(s) failed signature verification; no unverified atoms returned"
+        ));
+    }
+    Ok(verified)
 }
 
-pub fn watch_atoms<F>(socket: &Path, filter: &Filter, mut on_atom: F) -> Result<(), String>
+pub fn watch_atoms<F>(socket: &Path, filter: &Filter, on_atom: F) -> Result<(), String>
+where
+    F: FnMut(&Atom),
+{
+    watch_atoms_with_key(socket, filter, None, on_atom)
+}
+
+pub fn watch_atoms_with_key<F>(
+    socket: &Path,
+    filter: &Filter,
+    expected_key_id: Option<&str>,
+    mut on_atom: F,
+) -> Result<(), String>
 where
     F: FnMut(&Atom),
 {
@@ -323,10 +399,101 @@ where
         let Ok(atom) = serde_json::from_value::<Atom>(atom_value.clone()) else {
             continue;
         };
-        match verify_atom_signature(&atom) {
+        match verify_atom_signature_with_key(&atom, expected_key_id) {
             Ok(()) => on_atom(&atom),
             Err(error) => eprintln!("jfp-sensor: rejected atom with invalid signature: {error}"),
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signing::SensorKey;
+    use crate::{AtomAuth, AtomMetadata, SpatialPayload};
+    use chrono::Utc;
+
+    fn sample_atom(key: Option<&SensorKey>) -> Atom {
+        let mut atom = Atom::new(
+            Utc::now(),
+            SpatialPayload {
+                pos: [0.0, 0.0, 0.0],
+                vector: [0.0, 0.0, 1.0],
+                label: "person".into(),
+            },
+            AtomMetadata {
+                confidence: 0.9,
+                source_id: "camera:test".into(),
+                noise: 0.0,
+            },
+            AtomAuth {
+                signature: String::new(),
+                key_id: String::new(),
+            },
+        )
+        .expect("atom");
+        if let Some(key) = key {
+            key.sign_atom(&mut atom).expect("sign");
+        }
+        atom
+    }
+
+    #[test]
+    fn query_latest_verifies_signatures_and_rejects_unsigned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sensor.sock");
+        let hub = AgentHub::start(&socket).expect("hub");
+        let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
+
+        hub.publish(&sample_atom(Some(&key)));
+        let atoms = query_latest_with_key(
+            &socket,
+            Some(10.0),
+            &Filter::default(),
+            Some(&key.public_key_hex()),
+        )
+        .expect("signed atoms with pinned key");
+        assert_eq!(atoms.len(), 1);
+
+        let wrong_key_err = query_latest_with_key(
+            &socket,
+            Some(10.0),
+            &Filter::default(),
+            Some(&"cc".repeat(32)),
+        )
+        .unwrap_err();
+        assert!(
+            wrong_key_err.contains("failed signature verification"),
+            "unexpected error: {wrong_key_err}"
+        );
+
+        hub.publish(&sample_atom(None));
+        let err = query_latest(&socket, Some(10.0), &Filter::default()).unwrap_err();
+        assert!(
+            err.contains("failed signature verification"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn oversized_request_is_rejected_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("sensor.sock");
+        let _hub = AgentHub::start(&socket).expect("hub");
+
+        let mut stream = UnixStream::connect(&socket).expect("connect");
+        let payload = "a".repeat(MAX_REQUEST_BYTES + 128);
+        writeln!(stream, "{payload}").expect("write");
+        stream.flush().expect("flush");
+
+        let mut response = String::new();
+        BufReader::new(stream)
+            .read_line(&mut response)
+            .expect("read response");
+        assert!(
+            response.contains("request too large"),
+            "unexpected response: {response}"
+        );
+    }
 }

@@ -5,7 +5,7 @@
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use jfp_sensor_interface::capture::detect_camera;
-use jfp_sensor_interface::daemon::{watch_atoms, Filter};
+use jfp_sensor_interface::daemon::{watch_atoms_with_key, Filter};
 use jfp_sensor_interface::pipeline::{run, RunConfig};
 use jfp_sensor_interface::setup;
 use jfp_sensor_interface::{Atom, AtomAuth, AtomMetadata, JfpBox, ProofChain, SpatialPayload};
@@ -150,6 +150,9 @@ struct LatestArgs {
     camera: Option<String>,
     #[arg(long = "min-confidence")]
     min_confidence: Option<f32>,
+    /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
+    #[arg(long = "key-id")]
+    key_id: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
     format: OutputFormat,
 }
@@ -164,6 +167,9 @@ struct WatchArgs {
     camera: Option<String>,
     #[arg(long = "min-confidence")]
     min_confidence: Option<f32>,
+    /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
+    #[arg(long = "key-id")]
+    key_id: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 }
@@ -182,6 +188,9 @@ struct SenseArgs {
     camera: Option<String>,
     #[arg(long = "min-confidence")]
     min_confidence: Option<f32>,
+    /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
+    #[arg(long = "key-id")]
+    key_id: Option<String>,
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     format: OutputFormat,
 }
@@ -191,6 +200,9 @@ struct McpArgs {
     /// Sensor Unix socket to query.
     #[arg(long, default_value = "/tmp/jfp-sensor.sock")]
     socket: PathBuf,
+    /// Pin verification to a specific sensor Ed25519 public key (64 hex chars).
+    #[arg(long = "key-id")]
+    key_id: Option<String>,
 }
 
 /// Install SIGINT/SIGTERM handlers that request a clean pipeline stop.
@@ -269,10 +281,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
-            let atoms = jfp_sensor_interface::client::query(
+            let atoms = jfp_sensor_interface::client::query_with_key(
                 &args.socket.display().to_string(),
                 args.seconds,
                 &query,
+                args.key_id.as_deref(),
             )?;
             print_atoms(&atoms, args.format)?;
             Ok(())
@@ -283,7 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
-            watch_atoms(&args.socket, &filter, |atom| {
+            watch_atoms_with_key(&args.socket, &filter, args.key_id.as_deref(), |atom| {
                 let _ = print_atoms(std::slice::from_ref(atom), args.format);
             })?;
             Ok(())
@@ -294,16 +307,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 camera: args.camera,
                 min_confidence: args.min_confidence,
             };
-            let atoms = jfp_sensor_interface::client::query(
+            let atoms = jfp_sensor_interface::client::query_with_key(
                 &args.socket.display().to_string(),
                 args.seconds,
                 &query,
+                args.key_id.as_deref(),
             )?;
             print_atoms(&atoms, args.format)?;
             Ok(())
         }
         Command::Mcp(args) => {
-            jfp_sensor_interface::mcp::serve(args.socket)?;
+            jfp_sensor_interface::mcp::serve_with_key(args.socket, args.key_id)?;
             Ok(())
         }
     }
@@ -388,6 +402,25 @@ fn process_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
+fn is_sensor_cmdline(cmdline: &[u8]) -> bool {
+    let Some(argv0) = cmdline.split(|&byte| byte == 0).next() else {
+        return false;
+    };
+    let exe = Path::new(std::str::from_utf8(argv0).unwrap_or_default());
+    exe.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "jfp-sensor")
+}
+
+fn sensor_process_alive(pid: u32) -> bool {
+    if !process_alive(pid) {
+        return false;
+    }
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|cmdline| is_sensor_cmdline(&cmdline))
+        .unwrap_or(false)
+}
+
 fn child_pids(pid: u32) -> Vec<u32> {
     std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
         .ok()
@@ -446,7 +479,7 @@ fn append_run_args(command: &mut ProcessCommand, args: &RunArgs) {
 fn run_start(args: RunArgs) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(path) = state_path() {
         if let Some((pid, socket)) = read_state(&path) {
-            if process_alive(pid) {
+            if sensor_process_alive(pid) {
                 println!(
                     "jfp-sensor is already running (pid {pid}, socket {})",
                     socket.display()
@@ -537,7 +570,7 @@ fn run_stop() -> Result<(), Box<dyn std::error::Error>> {
         println!("jfp-sensor is not running");
         return Ok(());
     };
-    if !process_alive(pid) {
+    if !sensor_process_alive(pid) {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&socket);
         println!("jfp-sensor is not running (removed stale state)");
@@ -594,7 +627,7 @@ fn run_status() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     match read_state(&path) {
-        Some((pid, socket)) if process_alive(pid) => {
+        Some((pid, socket)) if sensor_process_alive(pid) => {
             let socket_state = if socket.exists() {
                 format!("socket {}", socket.display())
             } else {
@@ -687,4 +720,18 @@ fn run_demo() -> Result<(), Box<dyn std::error::Error>> {
     println!("proof entry: {}", serde_json::to_string_pretty(&proof)?);
     println!("proof log: {}", proof_path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_sensor_cmdline;
+
+    #[test]
+    fn sensor_cmdline_matches_only_jfp_sensor_binary() {
+        assert!(is_sensor_cmdline(b"/usr/local/bin/jfp-sensor\0run\0"));
+        assert!(is_sensor_cmdline(b"jfp-sensor\0run\0"));
+        assert!(!is_sensor_cmdline(b"/usr/bin/python3\0script.py\0"));
+        assert!(!is_sensor_cmdline(b"/usr/bin/jfp-sensor-other\0"));
+        assert!(!is_sensor_cmdline(b""));
+    }
 }

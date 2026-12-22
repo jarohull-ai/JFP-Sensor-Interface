@@ -12,7 +12,9 @@
 use crate::Atom;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::RngCore;
-use std::fs;
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 
 pub struct SensorKey {
@@ -47,13 +49,21 @@ impl SensorKey {
         }
         let mut seed = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut seed);
-        fs::write(path, format!("{}\n", hex::encode(seed)))
-            .map_err(|error| format!("cannot write key file {}: {error}", path.display()))?;
+        let encoded = format!("{}\n", hex::encode(seed));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        let mut file = options
+            .open(path)
+            .map_err(|error| format!("cannot create key file {}: {error}", path.display()))?;
+        file.write_all(encoded.as_bytes())
+            .map_err(|error| format!("cannot write key file {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("cannot sync key file {}: {error}", path.display()))?;
         Ok(Self {
             signing: SigningKey::from_bytes(&seed),
         })
@@ -75,8 +85,29 @@ impl SensorKey {
 }
 
 pub fn verify_atom_signature(atom: &Atom) -> Result<(), String> {
+    verify_atom_signature_with_key(atom, None)
+}
+
+pub fn verify_atom_signature_with_key(
+    atom: &Atom,
+    expected_key_id: Option<&str>,
+) -> Result<(), String> {
     if atom.auth.key_id.is_empty() {
         return Err("auth.key_id is empty".to_string());
+    }
+    if let Some(expected) = expected_key_id {
+        if !atom
+            .auth
+            .key_id
+            .trim()
+            .eq_ignore_ascii_case(expected.trim())
+        {
+            return Err(format!(
+                "auth.key_id mismatch: expected {}, got {}",
+                expected.trim(),
+                atom.auth.key_id.trim()
+            ));
+        }
     }
     let key_bytes: [u8; 32] = hex::decode(atom.auth.key_id.trim())
         .map_err(|error| format!("auth.key_id is not hex: {error}"))?
@@ -94,6 +125,13 @@ pub fn verify_atom_signature(atom: &Atom) -> Result<(), String> {
     let bytes = atom
         .canonical_unsigned_bytes()
         .map_err(|error| format!("cannot serialize atom: {error}"))?;
+    let expected_atom_id = hex::encode(Sha256::digest(&bytes));
+    if !atom.atom_id.eq_ignore_ascii_case(&expected_atom_id) {
+        return Err(format!(
+            "atom_id mismatch: expected {expected_atom_id}, got {}",
+            atom.atom_id
+        ));
+    }
     verifying_key
         .verify(&bytes, &signature)
         .map_err(|error| format!("signature verification failed: {error}"))

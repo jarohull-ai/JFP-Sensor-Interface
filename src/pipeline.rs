@@ -154,7 +154,7 @@ pub fn run(config: RunConfig) -> Result<(), String> {
         realtime: config.realtime,
         loop_file: config.loop_file,
     })?;
-    let mut chain = ProofChain::new(&config.proof_log, "0".repeat(64));
+    let mut chain = ProofChain::open(&config.proof_log, "0".repeat(64))?;
     let mut tracker = Tracker::new();
     let mut wave_detector = config.gestures.then(|| WaveDetector::new(capture_fps));
     let hub = match &config.socket {
@@ -174,9 +174,10 @@ pub fn run(config: RunConfig) -> Result<(), String> {
             eprintln!("jfp-sensor: ask your agent to run: jfp-sensor sense --seconds 5");
         }
         eprintln!(
-            "jfp-sensor: proof log {} | key {}",
+            "jfp-sensor: proof log {} | key {} | key_id {}",
             config.proof_log.display(),
-            config.key_file.display()
+            config.key_file.display(),
+            key.public_key_hex()
         );
         eprintln!("jfp-sensor: press Ctrl-C to stop");
     }

@@ -30,13 +30,18 @@ fn signed_atom(key: &SensorKey, label: &str) -> Atom {
 
 #[test]
 fn valid_atom_verifies_and_tampering_does_not() {
-    let key = SensorKey::load_or_create("/tmp/jfp-client-test-key.hex").expect("key");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
     let atom = signed_atom(&key, "person");
     assert!(verify_atom_signature(&atom).is_ok());
 
     let mut tampered = atom.clone();
     tampered.metadata.confidence = 0.12;
     assert!(verify_atom_signature(&tampered).is_err());
+
+    let mut tampered_id = atom.clone();
+    tampered_id.atom_id = "ff".repeat(32);
+    assert!(verify_atom_signature(&tampered_id).is_err());
 
     let mut wrong_key = atom.clone();
     wrong_key.auth.key_id = "00".repeat(32);
@@ -47,7 +52,8 @@ fn valid_atom_verifies_and_tampering_does_not() {
 fn client_query_rejects_unverified_atom_from_hub() {
     // Feed a hub-shaped response with an unsigned atom through the same JSON
     // path and check the client's strict handling: it must not return it.
-    let key = SensorKey::load_or_create("/tmp/jfp-client-test-key.hex").expect("key");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = SensorKey::load_or_create(dir.path().join("sensor.key")).expect("key");
     let atom = signed_atom(&key, "person");
     let json = serde_json::json!({ "ok": true, "atoms": [atom] });
     let decoded: Vec<Atom> = serde_json::from_value(json["atoms"].clone()).expect("atoms");

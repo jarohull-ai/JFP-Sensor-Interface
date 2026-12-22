@@ -42,12 +42,18 @@ impl RpcError {
 /// MCP request handler bound to one sensor socket.
 pub struct McpServer {
     socket: PathBuf,
+    expected_key_id: Option<String>,
 }
 
 impl McpServer {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
+        Self::with_key_id(socket, None)
+    }
+
+    pub fn with_key_id(socket: impl Into<PathBuf>, expected_key_id: Option<String>) -> Self {
         Self {
             socket: socket.into(),
+            expected_key_id,
         }
     }
 
@@ -144,7 +150,7 @@ impl McpServer {
         };
 
         let socket = self.socket.to_string_lossy();
-        match client::query(&socket, seconds, &query) {
+        match client::query_with_key(&socket, seconds, &query, self.expected_key_id.as_deref()) {
             Ok(atoms) if atoms.is_empty() => Ok(tool_text(
                 format!(
                     "No matching verified atoms in the last {seconds} seconds (socket {}).",
@@ -172,7 +178,12 @@ impl McpServer {
             ));
         }
         let socket = self.socket.to_string_lossy();
-        match client::query(&socket, 0.0, &Query::default()) {
+        match client::query_with_key(
+            &socket,
+            0.0,
+            &Query::default(),
+            self.expected_key_id.as_deref(),
+        ) {
             Ok(_) => Ok(tool_text(
                 format!(
                     "jfp-sensor is running and answering verified queries on {}.",
@@ -193,7 +204,15 @@ impl McpServer {
 
 /// Serve MCP over stdio until stdin closes (one JSON-RPC message per line).
 pub fn serve(socket: impl Into<PathBuf>) -> Result<(), String> {
-    let server = McpServer::new(socket);
+    serve_with_key(socket, None)
+}
+
+/// Serve MCP over stdio, optionally pinning verified atoms to `expected_key_id`.
+pub fn serve_with_key(
+    socket: impl Into<PathBuf>,
+    expected_key_id: Option<String>,
+) -> Result<(), String> {
+    let server = McpServer::with_key_id(socket, expected_key_id);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -581,6 +600,43 @@ mod tests {
         assert!(
             stopped_text.contains("is not running"),
             "text: {stopped_text}"
+        );
+    }
+
+    #[test]
+    fn mcp_with_pinned_key_accepts_matching_and_rejects_mismatched_key() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let socket = directory.path().join("sensor.sock");
+        let hub = AgentHub::start(&socket).expect("hub");
+        let key = SensorKey::load_or_create(directory.path().join("sensor.key")).expect("key");
+        let wave = vision_atom(&key, "wave", "wave");
+        hub.publish(&wave);
+
+        let matching = McpServer::with_key_id(&socket, Some(key.public_key_hex()));
+        let ok_response = matching
+            .handle_message(request(
+                1,
+                "tools/call",
+                json!({ "name": TOOL_SENSE, "arguments": { "seconds": 10 } }),
+            ))
+            .expect("tool response");
+        assert_eq!(ok_response["result"]["isError"], false);
+
+        let wrong = McpServer::with_key_id(&socket, Some("bb".repeat(32)));
+        let err_response = wrong
+            .handle_message(request(
+                2,
+                "tools/call",
+                json!({ "name": TOOL_SENSE, "arguments": { "seconds": 10 } }),
+            ))
+            .expect("tool response");
+        assert_eq!(err_response["result"]["isError"], true);
+        let text = err_response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(
+            text.contains("failed signature verification"),
+            "text: {text}"
         );
     }
 }

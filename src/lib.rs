@@ -162,6 +162,9 @@ impl Atom {
 
     pub fn validate(&self, minimum_confidence: f32) -> Result<(), ValidationError> {
         let minimum = (minimum_confidence.clamp(0.0, 1.0) * 1000.0).round() as u32;
+        if !self.metadata.confidence.is_finite() {
+            return Err(ValidationError::ConfidenceTooLow { actual: 0, minimum });
+        }
         let actual = (self.metadata.confidence.clamp(0.0, 1.0) * 1000.0).round() as u32;
         if actual < minimum {
             return Err(ValidationError::ConfidenceTooLow { actual, minimum });
@@ -296,32 +299,64 @@ pub struct ProofChain {
 
 impl ProofChain {
     /// Opens (or creates) the proof log and resumes the hash chain from its last
-    /// entry, so restarting the process continues the chain instead of starting
-    /// a second one from the seed hash.
-    pub fn new(path: impl AsRef<Path>, seed_hash: impl Into<String>) -> Self {
+    /// entry. Fails closed if an existing non-empty proof log has a corrupted
+    /// last line instead of silently restarting from `seed_hash`.
+    pub fn open(path: impl AsRef<Path>, seed_hash: impl Into<String>) -> Result<Self, String> {
         let path = path.as_ref().to_path_buf();
         let mut prev_hash = seed_hash.into();
         let mut counter = 0u64;
-        if let Ok(content) = std::fs::read_to_string(&path) {
+        if path.exists() {
+            let content = std::fs::read_to_string(&path)
+                .map_err(|error| format!("cannot read proof log {}: {error}", path.display()))?;
             if let Some(last) = content.lines().rev().find(|line| !line.trim().is_empty()) {
-                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(last) {
-                    if let Some(hash) = entry.get("entry_hash").and_then(|value| value.as_str()) {
-                        prev_hash = hash.to_owned();
-                        counter = entry
-                            .get("counter")
-                            .and_then(|value| value.as_u64())
-                            .map_or(0, |value| value + 1);
-                    }
-                }
+                let entry: serde_json::Value = serde_json::from_str(last).map_err(|error| {
+                    format!(
+                        "proof log {} has a corrupted last entry: {error}",
+                        path.display()
+                    )
+                })?;
+                let hash = entry
+                    .get("entry_hash")
+                    .and_then(|value| value.as_str())
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "proof log {} last entry is missing entry_hash",
+                            path.display()
+                        )
+                    })?;
+                let last_counter = entry
+                    .get("counter")
+                    .and_then(|value| value.as_u64())
+                    .ok_or_else(|| {
+                        format!("proof log {} last entry is missing counter", path.display())
+                    })?;
+                prev_hash = hash.to_owned();
+                counter = last_counter
+                    .checked_add(1)
+                    .ok_or_else(|| "proof log counter overflow".to_string())?;
             }
         }
         let mut logger = ProofLogger::new(path.clone(), prev_hash);
         logger.counter = counter;
-        Self {
+        Ok(Self {
             logger,
             path,
             source_counters: SourceCounters::default(),
-        }
+        })
+    }
+
+    /// Opens (or creates) the proof log and resumes the hash chain from its last
+    /// entry, so restarting the process continues the chain instead of starting
+    /// a second one from the seed hash.
+    pub fn new(path: impl AsRef<Path>, seed_hash: impl Into<String>) -> Self {
+        let path = path.as_ref().to_path_buf();
+        let seed_hash = seed_hash.into();
+        Self::open(&path, seed_hash.clone()).unwrap_or_else(|_| Self {
+            logger: ProofLogger::new(path.clone(), seed_hash),
+            path,
+            source_counters: SourceCounters::default(),
+        })
     }
 
     pub fn append_atom(&mut self, atom: &Atom) -> Result<serde_json::Value, String> {
@@ -523,5 +558,49 @@ mod tests {
         let first = signing::SensorKey::load_or_create(&path).unwrap();
         let second = signing::SensorKey::load_or_create(&path).unwrap();
         assert_eq!(first.public_key_hex(), second.public_key_hex());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn verify_rejects_tampered_atom_id_and_wrong_pinned_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = signing::SensorKey::load_or_create(dir.path().join("sensor.key")).unwrap();
+        let mut atom = camera_atom(0.85);
+        key.sign_atom(&mut atom).unwrap();
+
+        assert!(
+            signing::verify_atom_signature_with_key(&atom, Some(&key.public_key_hex())).is_ok()
+        );
+        assert!(signing::verify_atom_signature_with_key(&atom, Some(&"aa".repeat(32))).is_err());
+
+        let mut tampered_id = atom.clone();
+        tampered_id.atom_id = "ff".repeat(32);
+        let err = signing::verify_atom_signature(&tampered_id).unwrap_err();
+        assert!(err.contains("atom_id mismatch"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn jfp_box_rejects_non_finite_confidence() {
+        assert!(matches!(
+            JfpBox::default().accept(camera_atom(f32::NAN)),
+            Err(ValidationError::ConfidenceTooLow { .. })
+        ));
+    }
+
+    #[test]
+    fn proof_chain_open_rejects_corrupted_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proof.jsonl");
+        fs::write(&path, "{\"counter\":0,\"entry_hash\":\"abc\"}\n{truncated").unwrap();
+        let err = ProofChain::open(&path, "0".repeat(64)).err().unwrap();
+        assert!(
+            err.contains("corrupted last entry"),
+            "unexpected error: {err}"
+        );
     }
 }

@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
 // Commercial use requires a separate written commercial license (see COMMERCIAL.md).
 
-use crate::signing::verify_atom_signature;
+use crate::signing::verify_atom_signature_with_key;
 use crate::Atom;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -25,6 +25,16 @@ pub enum Reply {
 /// every signature before returning them: agents never hand back an unverified
 /// atom, even though the hub trusts its own publisher.
 pub fn query(socket: &str, seconds: f64, query: &Query) -> Result<Vec<Atom>, String> {
+    query_with_key(socket, seconds, query, None)
+}
+
+/// Same as [`query`], optionally pinning every returned atom to `expected_key_id`.
+pub fn query_with_key(
+    socket: &str,
+    seconds: f64,
+    query: &Query,
+    expected_key_id: Option<&str>,
+) -> Result<Vec<Atom>, String> {
     let mut stream = UnixStream::connect(socket).map_err(|error| {
         format!("cannot connect to {socket}: {error} (is `jfp-sensor run` running?)")
     })?;
@@ -65,7 +75,7 @@ pub fn query(socket: &str, seconds: f64, query: &Query) -> Result<Vec<Atom>, Str
     let mut verified = Vec::with_capacity(atoms.len());
     let mut rejected = 0usize;
     for atom in atoms {
-        match verify_atom_signature(&atom) {
+        match verify_atom_signature_with_key(&atom, expected_key_id) {
             Ok(()) => verified.push(atom),
             Err(error) => {
                 rejected += 1;
@@ -83,5 +93,11 @@ pub fn query(socket: &str, seconds: f64, query: &Query) -> Result<Vec<Atom>, Str
 
 /// Verify a single atom before printing it (used by `look`/single-atom outputs).
 pub fn verify(atom: &Atom) -> Result<(), String> {
-    verify_atom_signature(atom).map_err(|error| format!("atom {}: {error}", atom.atom_id))
+    verify_with_key(atom, None)
+}
+
+/// Verify a single atom, optionally requiring `expected_key_id`.
+pub fn verify_with_key(atom: &Atom, expected_key_id: Option<&str>) -> Result<(), String> {
+    verify_atom_signature_with_key(atom, expected_key_id)
+        .map_err(|error| format!("atom {}: {error}", atom.atom_id))
 }
