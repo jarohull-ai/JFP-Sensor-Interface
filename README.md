@@ -2,12 +2,13 @@
 
 <p align="center">
   <a href="https://github.com/jarohull-ai/JFP-Sensor-Interface/actions/workflows/ci.yml"><img src="https://github.com/jarohull-ai/JFP-Sensor-Interface/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/tests-35%20passing-brightgreen" alt="Tests: 35 passing">
+  <img src="https://img.shields.io/badge/tests-77%20passing-brightgreen" alt="Tests: 77 passing">
   <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust 2021">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="License: PolyForm Noncommercial 1.0.0">
   <img src="https://img.shields.io/badge/MCP-stdio-purple" alt="MCP stdio">
   <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Platform: Linux">
-  <img src="https://img.shields.io/badge/version-0.2.0-blue" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-blue" alt="Version 0.3.0">
+  <img src="https://img.shields.io/badge/gestures-13%20local%20ONNX-brightgreen" alt="13 local ONNX gestures">
   <img src="https://img.shields.io/badge/local--only-yes-brightgreen" alt="Local only">
   <img src="https://img.shields.io/badge/no%20cloud-yes-brightgreen" alt="No cloud">
   <img src="https://img.shields.io/badge/self--hosted-yes-brightgreen" alt="Self-hosted">
@@ -26,9 +27,17 @@
   <img src="assets/powered-by-jfp.png" alt="Powered by JFP" width="360">
 </p>
 
-Camera → signed typed atoms → agent. A simple vertical slice for a laptop or desktop PC: `ffmpeg` reads frames from a camera, RTSP stream, or video file; a detector (YOLOv8n ONNX or a model-free motion fallback) finds objects; a tracker keeps track IDs stable; every detection becomes a JFP atom signed with Ed25519, gated by confidence, logged to a SHA-256 proof chain, and served to a local agent over a Unix socket.
+<p align="center">
+  <img src="assets/demo.gif" alt="JFP Sensor Demo: 13 local gestures, Ed25519 signed atoms, Omarchy plugin" width="840">
+</p>
 
-The agent never receives pixels. It receives atoms: what, where, when, from which camera, with what confidence, and a pointer to the frame hash.
+**No hands on deck.** *Seen, not watched.*
+
+Camera → signed typed atoms → agent & desktop actions. A single-binary local sensor for Linux laptops and desktops: `ffmpeg` reads frames from a camera, RTSP stream, or video file; YOLOv8n ONNX (or motion fallback) finds objects; an optional local MediaPipe 21-landmark ONNX hand detector recognizes 13 gestures; a tracker emits clean `appear` / throttled `track_update` / `disappear` lifecycles; every event becomes a JFP atom signed with Ed25519, cryptographically gated, logged to a `0600` SHA-256 proof chain (`jfp-sensor verify`), served over `$XDG_RUNTIME_DIR/jfp-sensor.sock` (CLI & MCP with `--key-id` pinning), and optionally triggers opt-in local desktop actions (`[[actions]]` in `config.toml`).
+
+The agent never receives pixels. It receives verified atoms: what, where, when, from which camera, with what confidence, and a pointer to the frame hash.
+
+> **Omarchy Desktop Plugin:** A standalone native Omarchy shell bar widget (`jarohull.jfp-sensor`) with live status `PopupCard`, gesture indicator, and `config.toml` controls is available at [`jarohull-ai/omarchy-jfp-sensor`](https://github.com/jarohull-ai/omarchy-jfp-sensor) (and mirrored in [`omarchy-plugin/`](omarchy-plugin/README.md)).
 
 ## Why one process instead of a stack
 
@@ -49,18 +58,23 @@ Current boundaries (explicitly):
 
 | Module | What it does |
 |---|---|
-| `src/lib.rs` | `Atom`, `VisionPayload`, `JfpBox` confidence gate, `UniversalBridge`, `ProofChain` (resumes from the existing log, `fsync`s, stores the full atom) |
-| `src/signing.rs` | Ed25519 sensor key (`sensor.key`, 32-byte seed hex, mode 0600) and `verify_atom_signature` |
-| `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2, auto-detected when `--source` is omitted), `rtsp://`, or a local video file → raw RGB24 frames at a fixed size and FPS |
+| `src/lib.rs` | `Atom`, `VisionPayload`, `JfpBox` cryptographic confidence + Ed25519 gate, `UniversalBridge`, `ProofChain` (`open()` fail-closed on corrupt tail, mode `0600`, `fsync`s full atom) |
+| `src/signing.rs` | Atomic `0600` Ed25519 sensor key (`sensor.key`), `verify_atom_signature_with_key` (checks `atom_id`, signature, and optional pinned `--key-id`) |
+| `src/verify.rs` | Streaming offline verifier (`jfp-sensor verify`) checking SHA-256 hash chain, sequential `counter`/`prev_hash`, `atom_id`, and Ed25519 signatures |
+| `src/config.rs` | Optional `~/.config/jfp-sensor/config.toml` (`[sensor]`, `[thresholds]`, `[[actions]]`) + `init-config --profile observe\|desk-demo\|guard` |
+| `src/actions.rs` | Opt-in local action runner (`exec` `argv` arrays without `sh -c`, per-rule cooldowns, zombie reaping, safe `JFP_*` env vars) |
+| `src/capture.rs` | `ffmpeg` child process: `/dev/video*` (V4L2, numeric auto-detect), `rtsp://`, or video file → raw RGB24 frames |
 | `src/detector.rs` | `YoloDetector` (YOLOv8n ONNX, 80 COCO classes, NMS) and `MotionDetector` (frame difference, no model) |
-| `src/tracker.rs` | Greedy IoU tracker with stable `track_id` and `appear` / `track_update` events |
-| `src/gesture.rs` | Model-free wave/attention heuristic: luminance grid → moving-region centroid oscillation → `wave` atom |
-| `src/pipeline.rs` | capture → detect → track → sign → gate → proof chain → agent hub (plus optional gesture branch) |
-| `src/setup.rs` | First-run bootstrap: data directory, model lookup/download with SHA-256, agent skill install, ffmpeg check |
-| `src/daemon.rs` | Unix socket (`latest` / `watch`) and client helpers |
-| `src/client.rs` | Signed-atom client: queries the sensor and verifies every Ed25519 signature, rejecting the whole batch on failure |
-| `src/mcp.rs` | Read-only MCP server over stdio (`sensor_sense`, `sensor_status`) exposing verified atoms to MCP clients |
-| `src/main.rs` | CLI: `setup`, `start`, `stop`, `status`, `run`, `latest`, `watch`, `sense`, `mcp`, `demo`; bare `jfp-sensor` starts the camera sensor |
+| `src/hands.rs` | Local ONNX MediaPipe Palm + HandPose (21 landmarks, 4 fps) recognizing 11 hand gestures (`open_palm`, `closed_fist`, `thumbs_up`, `thumbs_down`, `pointing_up`, `victory`, `finger_gun`, `swipe_left`, `swipe_right`, `move_up`, `move_down`) |
+| `src/tracker.rs` | Greedy IoU tracker with `appear`, throttled `track_update` (motion delta or heartbeat), and `disappear` |
+| `src/gesture.rs` | Model-free `wave` oscillation heuristic and calibrated `cover_lens` dark-frame privacy trigger |
+| `src/pipeline.rs` | capture → detect → hands/gestures → track → sign → gate → proof chain → agent hub → opt-in actions |
+| `src/setup.rs` | First-run bootstrap: data directory, SHA-256-verified ONNX downloads (YOLO + MediaPipe hands), agent skill install, ffmpeg check |
+| `src/daemon.rs` | `$XDG_RUNTIME_DIR/jfp-sensor.sock` hub (`latest`, `watch`, `status`) with connection caps, request limits, timeouts, and bounded channels |
+| `src/client.rs` | Signed-atom client with optional `--key-id` pinning (fail-closed) |
+| `src/mcp.rs` | Read-only MCP stdio server (`sensor_sense`, `sensor_status` with `--key-id` verification) |
+| `src/main.rs` | CLI: `setup`, `init-config`, `start`, `stop`, `status [--json]`, `run`, `latest`, `watch`, `sense`, `verify`, `mcp`, `demo` |
+| `omarchy-plugin/` | Native Omarchy shell bar widget (`jarohull.jfp-sensor`, `en`/`pl`) |
 | `assets/` | Project badge used in the README |
 | `vendor/` | Vendored copies of `jfp-contract` and `jfp-paradox-core` so a fresh clone builds with no sibling repositories |
 
@@ -105,11 +119,24 @@ jfp-sensor sense --seconds 5 --label wave --format text
 jfp-sensor watch --label wave --format text
 ```
 
-### Human ↔ agent attention (wave)
+### Hand gestures, `config.toml`, and opt-in `[[actions]]`
 
-The default laptop-agent flow includes a small, model-free gesture heuristic: capture runs at 8 fps, the moving-region centroid is tracked, and a left-right oscillation produces a signed atom with `event: "wave"`, `label: "wave"`, `bbox`, confidence, and `detector_model: "motion-gesture@v1"`. Whole-frame flicker and straight-line movement are rejected; this is a heuristic hint for the agent, **not** a calibrated gesture classifier. Disable it with `--no-gestures` (e.g. `jfp-sensor start --no-gestures`) to save CPU. A dedicated "stop / don't do that" gesture is not implemented yet.
+`jfp-sensor` supports **13 live-verified gestures** on CPU (~60% of 1 core, ~115 MB RSS):
+- **2 model-free gestures** (`motion-gesture@v1`): `wave` (attention oscillation) and `cover_lens` (hand over lens privacy trigger).
+- **11 ONNX hand gestures** (`mediapipe-hands@v1`, enabled via `--hands` or `[sensor].hands = true`): `open_palm`, `closed_fist`, `thumbs_up`, `thumbs_down`, `pointing_up`, `victory`, `finger_gun` (1- or 2-finger), `swipe_left`, `swipe_right`, `move_up`, `move_down`.
 
-On first start the sensor downloads `yolov8n.onnx` once (12.8 MB, SHA-256 verified) into its data directory. If the download is not possible it falls back to the built-in motion detector instead of failing; `--no-download` disables the download, `--detector motion` skips the model entirely. `jfp-sensor setup` installs the agent skill into `~/.agents/skills/jfp-sensor-sense/` and links it into existing `~/.claude/skills`, `~/.codex/skills`, and `~/.hermes/skills` directories.
+Generate a starter config with commented desktop action recipes (`observe`, `desk-demo`, or `guard`):
+
+```bash
+jfp-sensor init-config --profile desk-demo
+jfp-sensor start --hands
+jfp-sensor status --json
+jfp-sensor verify ~/.local/share/jfp-sensor/jfp-sensor-proof.jsonl --key-id <key_id>
+```
+
+Actions in `[[actions]]` are **strictly opt-in** (`actions_enabled = false` by default, `--no-actions` overrides), execute explicit `argv` arrays (no `sh -c`), enforce per-rule cooldowns, and pass event metadata safely via `JFP_LABEL`, `JFP_EVENT`, `JFP_CONFIDENCE`, `JFP_CAMERA_ID`, and `JFP_ATOM_ID`.
+
+On first start the sensor downloads `yolov8n.onnx` (12.8 MB, SHA-256 verified) and, when `--hands` is enabled, the Apache-2.0 OpenCV Zoo MediaPipe Palm + HandPose ONNX models (~7.8 MB total, SHA-256 verified) into its data directory (`~/.local/share/jfp-sensor/models/`). If download is unavailable it falls back cleanly without crashing. `jfp-sensor setup` installs the agent skill into `~/.agents/skills/jfp-sensor-sense/` and links it into existing `~/.claude/skills`, `~/.codex/skills`, and `~/.hermes/skills` directories.
 
 ### Build and test from source
 
@@ -262,14 +289,12 @@ An example atom (inside a `STATUS: ATOM` JFP frame or the JSON `atoms` array):
 
 ## Known limits (honest list)
 
-- **Confidence is the detector score, not calibrated probability.** The 0.7 default gate is a policy threshold; it is not a calibrated decision. A detector can output a high score for a hallucinated object.
-- **No evidence frames are stored.** The atom carries `frame_sha256` and `frame_id`, but the raw frame is discarded after processing. Storing a snapshot/TTL vault is the next step for real audit.
-- **Single camera per process**; the socket hub is in-memory (last 500 atoms) and the proof log has no rotation or external anchor. Anyone with write access to the log can recompute the whole chain; `key_id` is self-declared in the atom, so the agent trusts the local socket owner rather than a pinned key.
-- **No key pinning or revocation** yet; `auth.key_id` is the public key itself.
-- **Linux only** (Unix socket, `/dev/video*`, `ffmpeg` in `PATH`).
-- **Motion detector** only reports the label `motion` and its score is a crude frame-difference heuristic. The `wave` gesture is likewise a motion heuristic: it can miss a small/distant wave or be triggered by oscillating scene motion; the "stop" gesture, ElderCare heartbeat/fall/immobility alarms, and config profiles are **not implemented yet**.
-- **ONNX Runtime is downloaded at build time** by the `ort` crate (`download-binaries`); there is no offline build path without a system ONNX Runtime yet.
-- **YOLOv8n** is a small general-purpose COCO model; it has no CCTV-specific classes (weapons, loitering, zones) and runs on CPU at a few FPS.
+- **Confidence is the detector score, not calibrated probability.** The 0.7 default gate is a policy threshold; it is not a calibrated decision. Per-label `[thresholds]` can be tuned in `config.toml`.
+- **No evidence frames are stored.** The atom carries `frame_sha256` and `frame_id`, but the raw frame is discarded after processing. Storing a snapshot/TTL vault is a future step for real audit.
+- **Single camera per process**; the socket hub is in-memory (last 500 atoms) and the proof log has no rotation or external anchor/checkpoint yet (`jfp-sensor verify` detects edits, missing lines, broken counters, and bad signatures, but cannot detect truncation at the tail without a signed checkpoint).
+- **Linux only** (Unix socket in `$XDG_RUNTIME_DIR/jfp-sensor.sock`, `/dev/video*`, `ffmpeg` in `PATH`).
+- **ONNX Runtime is downloaded at build time** by the `ort` crate (`download-binaries`); prebuilt Linux `x86_64` binaries are published via GitHub Releases.
+- **YOLOv8n** is a small general-purpose COCO model; ElderCare alarms and zones are planned in [`docs/ROADMAP.md`](docs/ROADMAP.md), not implemented yet.
 
 ## Next steps
 
